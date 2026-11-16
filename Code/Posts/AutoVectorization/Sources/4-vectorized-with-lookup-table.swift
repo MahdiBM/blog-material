@@ -33,21 +33,21 @@ package struct VectorizedWithLookupTable {
 
                 let base64Values = bytesToBase64_vectorized(byte1, byte2, byte3)
 
-                let encodedYellow = base64ValueToASCII_vectorizedLookupTable(
+                let yellowCharacter = base64ValueToASCII_vectorizedLookupTable(
                     base64Values.yellow, base64Lut: base64Lut
                 )
-                let encodedGreen = base64ValueToASCII_vectorizedLookupTable(
+                let greenCharacter = base64ValueToASCII_vectorizedLookupTable(
                     base64Values.green, base64Lut: base64Lut
                 )
-                let encodedBlue = base64ValueToASCII_vectorizedLookupTable(
+                let blueCharacter = base64ValueToASCII_vectorizedLookupTable(
                     base64Values.blue, base64Lut: base64Lut
                 )
-                let encodedPurple = base64ValueToASCII_vectorizedLookupTable(
+                let purpleCharacter = base64ValueToASCII_vectorizedLookupTable(
                     base64Values.purple, base64Lut: base64Lut
                 )
 
                 unsafe SIMDUInt8.storeInterleaved4(
-                    encodedYellow, encodedGreen, encodedBlue, encodedPurple,
+                    yellowCharacter, greenCharacter, blueCharacter, purpleCharacter,
                     to: output.baseAddress.unsafelyUnwrapped + outputIndex
                 )
             }

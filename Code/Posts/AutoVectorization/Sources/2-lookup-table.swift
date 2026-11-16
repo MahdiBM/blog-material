@@ -25,15 +25,15 @@ package struct LookupTable {
 
             let base64Values = bytesToBase64(byte1, byte2, byte3)
 
-            let encodedYellow = base64ValueToASCII_lookupTable(base64Values.yellow)
-            let encodedGreen = base64ValueToASCII_lookupTable(base64Values.green)
-            let encodedBlue = base64ValueToASCII_lookupTable(base64Values.blue)
-            let encodedPurple = base64ValueToASCII_lookupTable(base64Values.purple)
+            let yellowCharacter = base64ValueToASCII_lookupTable(base64Values.yellow)
+            let greenCharacter = base64ValueToASCII_lookupTable(base64Values.green)
+            let blueCharacter = base64ValueToASCII_lookupTable(base64Values.blue)
+            let purpleCharacter = base64ValueToASCII_lookupTable(base64Values.purple)
 
-            unsafe output[outputIndex] = encodedYellow
-            unsafe output[outputIndex + 1] = encodedGreen
-            unsafe output[outputIndex + 2] = encodedBlue
-            unsafe output[outputIndex + 3] = encodedPurple
+            unsafe output[outputIndex] = yellowCharacter
+            unsafe output[outputIndex + 1] = greenCharacter
+            unsafe output[outputIndex + 2] = blueCharacter
+            unsafe output[outputIndex + 3] = purpleCharacter
         }
     }
 
