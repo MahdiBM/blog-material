@@ -1,0 +1,386 @@
+# Infra
+
+Infrastructure setup, primarily to manually run the benchmarks of the repo on disposable ephemeral EC2 instances.
+
+- The resources will be created in your own AWS account via Terraform and Ansible.
+- You'll be accordingly billed real money by AWS. See [Costs Overview](#costs-overview) for full info.
+  - I take no explicit or implicit responsibility for any of the setup or the costs or consequences of using the setup. Use at your own risk.
+  - However, this is what I use myself. The rest of this file tries to mention what will cost you and what will not.
+- The complete setup code is what you see in this folder.
+- I earn nothing from you using this setup.
+  - There is no setup for any kind of telemetry or any other nonsense sent to me or such.
+
+## Requirements
+
+- `mise` ([install](https://mise.jdx.dev/installing-mise.html)).
+- `bash`, `git`, `ssh`, `curl`, `rsync` and `make` (you likely already have them).
+- An AWS account.
+  - You have to choose a region for the infra as well which affects instance availability and pricing.
+  - We'll use `us-east-2` in the examples, but there is no silver bullet.
+
+## You Don't Need This, But Might In The Future?
+
+There are 2 primary things that are AWS-dependent and can take from few hours to 2-3 days.   
+
+If you want to do the full setup right now, you should skip to the next section instead.
+
+If you currently don't need this setup but might come to need it in the future, it's recommended to get those things out of the way right now so in the future you don't need to wait on AWS responses.   
+There are only a couple of them. They are easy to get done and AWS won't bill you for them.
+
+For more info, run these commands from repository root:
+
+```bash
+# install the pinned tools
+make install
+# login to AWS
+# first use will ask for a region. You can enter a region like "us-east-2"
+make aws ARGS='login'
+# prepare for a future bootstrap
+make prepare-for-bootstrap
+```
+
+My personal experience was that cost allocation tag activation took ~5 hours and quota increases took until next day evening.
+
+## Usage
+
+Run from the repository root; see Requirements above.   
+
+### Bootstrapping
+
+Before the first use, you need to bootstrap the infra.
+This is only required once, next usages should skip this section.
+You'll likely need to wait hours for AWS to accept your requests (see below).
+
+```bash
+# install the pinned tools
+make install
+# login to AWS
+# first use will ask for a region. You can enter a region like "us-east-2"
+make aws ARGS='login'
+
+# once per account: copy the example, then set the alerts address and the monthly budget in US dollars
+cp infra/terraform/bootstrap/terraform.tfvars.example.json infra/terraform/bootstrap/terraform.tfvars.json
+# edit infra/terraform/bootstrap/terraform.tfvars.json manually or via vim, nano etc.
+```
+
+> [!NOTE]
+> We'll assume you use `make aws ARGS='login'`, but if you use SSO (typically in a corporate environment),
+> run `make aws ARGS='configure sso'` instead.   
+> Later, sign in with `make aws ARGS='sso login'` ([AWS CLI docs](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html)).
+
+Fill in the few fields that `infra/terraform/bootstrap/terraform.tfvars.json` has, then:
+
+```bash
+# run bootstrap
+make bootstrap
+```
+
+- As of writing this document, AWS charges $0 for all resources that "bootstrap" sets up in a new account.
+  - See [Costs Overview](#costs-overview) for caveats.
+- Accept the SNS subscription confirmation email sent to the email you set in `terraform.tfvars.json`.
+  - `make up` (see below) requires a confirmed subscription.
+- All `make` commands accept `ARGS` to pass to the underlying command.
+  - For example `make bootstrap ARGS='-auto-approve'` will skip Terraform's confirmation prompt.
+
+> [!WARNING]
+> On a fresh account, activating the cost allocation tag in `make bootstrap` may fail at first.   
+> That's a [documented AWS behavior](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/activating-tags.html). You might see an error like below.   
+> In that case, retry `make bootstrap` every hour or so (up to 24 hours) until it succeeds.   
+
+```bash
+data.aws_iam_policy_document.alerts: Read complete after 0s [id=887766554]
+╷
+│ Error: updating Cost Explorer Cost Allocation Tag (mahdibm-materials-costs): operation error Cost Explorer: UpdateCostAllocationTagsStatus, https response error StatusCode: 400, RequestID: c6124113-ea3a-4f99-b5af-89399beb142e, api error ValidationException: Failed to update Cost Allocation Tag: Tag keys not found: mahdibm-materials-costs.
+│
+│   with aws_ce_cost_allocation_tag.bench,
+│   on alerts.tf line 138, in resource "aws_ce_cost_allocation_tag" "bench":
+│  138: resource "aws_ce_cost_allocation_tag" "bench" {
+│
+╵
+make: *** [bootstrap] Error 1
+``` 
+
+### Checking Quotas
+
+Run `make check-quota` and ensure your account has enough CPU quota.   
+AWS can take a few hours to a few days to accept your cpu quota increases, but it typically isn't picky about them.  
+Based on the CPUs in AWS bare-metal instances, a quota of at least 96 CPUs is recommended, but you can also work with 48.
+
+### Is Bootstrapping Done?
+
+> [!NOTE]
+> If you're waiting for `make bootstrap` to succeed, **YOU CAN'T CONTINUE** anymore for now. You're stuck!   
+> Run `make bootstrap` every hour or so until it succeeds.   
+> It all depends on how fast AWS can allocate the cost-allocation tag.   
+
+### Using The Setup
+
+After `make bootstrap` has succeeded:
+
+```bash
+# login to AWS
+make aws ARGS='login'
+# compare instance types and hourly prices in the selected region
+# use "make list-machines ARGS='--help'" for full info
+make list-machines ARGS='--min-gen 8 --pmu'
+# --type is required for a new instance
+# --hours defaults to 2, at most 12
+# --market is spot (default, much cheaper) or on-demand (pricier, no Spot Instance interruptions)
+# --harden to apply hardening; will add ~10 mins to startup time
+# for first try you can use `c9gd.medium` (Possibly ~$0.005/h)
+# Or try `c9g.12xlarge` (full chipset) (Possibly ~$0.5/h)
+make up ARGS='--type c9gd.medium --hours 1 --market spot'
+# make up ARGS='--type c9g.12xlarge --hours 1 --market spot'
+
+# open a shell session on the instance
+make ssh
+# destroy the session
+# ALWAYS try to run this when you're done
+make down
+```
+
+> [!TIP]
+> Using Spot Instances is good for your pocket and is typically worth it.\
+> The only catch is that there's a risk that the instance is reclaimed by AWS at any time.
+
+A few more of the commands:
+
+```bash
+# add 2 more hours; capped at 12 hours remaining
+make extend ARGS='--additional-hours 2'
+# sync any local changes to the instance via rsync
+make sync
+make status
+```
+
+- `make up` currently uses Ubuntu 26.04 LTS.
+- `make up` takes ~5-15 without hardening enabled.
+- `make up` skips OS and SSH hardening by default.
+  - Pass `--harden` in `ARGS` to apply hardening either when creating or when resuming an instance.
+  - Adds ~10 minutes to the startup time that you'll be billed for.
+- By default SSH is only allowed from your public IPv4 address.
+  - Before looking up your address, `make up` asks for permission to contact [AWS's IP lookup service](https://docs.aws.amazon.com/cli/latest/userguide/cli-services-ec2-sg.html) at `checkip.amazonaws.com` to retrieve your public IPv4 address.
+  - Pass `ARGS='--ssh-ip=self-ip'` to `make up` to skip the prompt, or if you're on a non-interactive terminal.
+  - Pass your own comma-separated CIDRs, e.g. `--ssh-ip 11.22.33.0/24,19.12.43.114/32`, to skip the lookup too.
+  - Pass `0.0.0.0/0` to allow all IPv4 addresses. This is discouraged.
+  - If your IP changes, use `make up ARGS='--ssh-ip self-ip'` to update access and resume the setup.
+- `make list-machines ARGS='--min-gen 8 --max-cpu 96'` lists generations 8 and 9 with up to 96 vCPUs.
+- Spot Instance creation defaults to the cheapest zone. `make up` lists the other prices too.
+  - Both `make list-machines` and `make up` only consider Spot prices in zones that offer the instance type and have an available default subnet.
+  - Pass e.g. `ARGS='--zone us-east-2b'` to `make up` to explicitly choose a zone.
+- See [EC2 Instance Types](https://aws.amazon.com/ec2/instance-types/) for all `--type` options that AWS offers.
+- `make up` will always print the estimated and maximum total session cost for the instance (like `make status`) when creating a new one.
+  - Disk, public IPv4 and any surplus CPU credits are not included. See [Costs Overview](#costs-overview).
+- Each instance costs according to its spec. The cost can widely vary, from $0.1/hour or less, to ~$2.5+/hour for bare "metal" instances and higher.
+- Spot Instances are a few times cheaper so they are recommended.
+  - The catch compared to On-Demand Instances is that AWS reserves the right to terminate and reclaim a Spot Instance at any time, with a best-effort 2-minute notice ([AWS docs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-instance-termination-notices.html)).
+    - You _should_ still run `make down` if the instance is terminated. 
+  - You can then simply `make up` a new Spot Instance.
+- After `make down`, you can check the costs in Cost Explorer via the `mahdibm-materials-costs=session` tag. Bootstrap Terraform's infra will remain.
+- If `make up` fails, re-running `make up` resumes it on the running instance.
+  - If it still fails and you cannot get it to work and want to give up, run `make down` to ensure all resources are cleaned up. 
+
+On the instance:
+
+- Your checkout is copied to `~/mahdibm-materials`.
+  - Includes all files other than the git-ignored ones.
+  - `~/mahdibm-materials.snapshot` describes the current copied folder.
+  - These are simple copies and are not git-related.
+  - `make sync` syncs the local checkout to the instance using `rsync`.
+    - This includes uncommitted changes.
+    - New files created on the instance such as `.build`, `.benchmarkBaselines`, stay untouched.
+- The latest `swift` toolchain is installed on the instance. Includes `clang`.
+- Some helpers are installed:
+  - `run-with-priority <command>` runs a command on non-0 CPUs at SCHED_FIFO priority 80 and niceness -20.
+  - `set-perf-mode performance|powersave` sets power-management QoS, the cpufreq governor and boost if the instance supports them.
+    - `performance` mode is the default on the instance. Turn it off manually, if you desire so.
+    - `performance` _tries_ to turn **off** CPU Boost (aka Turbo/Precision Boost) for benchmark stability.
+  - `reserve-benchmark-cpus` runs at boot and dedicates CPU 0 to the system if possible.
+    - User processes will use the other CPUs.
+- `nosmt` `mitigations=off` `transparent_hugepage=never` kernel boot parameters are set.
+- ASLR is off.
+- Lots of background units are turned off to reduce noise.
+- All users are allowed to read every hardware counter (`kernel.perf_event_paranoid = -1`).
+- Prefer not to use these settings outside benchmarking contexts as they have system / security implications.
+  - They simply help reduce variance in benchmark results.
+
+### Running Benchmarks
+
+After `make ssh`, run benchmarks from the checkout with `run-with-priority <benchmark command>`.
+Copy results back from the local repository root with `scp -F infra/.session/ssh_config bench:mahdibm-materials/<path> .` If you want.
+
+> [!TIP]
+> A fresh instance's bash history is populated with some default commands.\
+> For example you can press ↑ once and you'll get  `run-with-priority swift package benchmark` for free.
+
+### Uninstallation
+
+To remove all that has been installed, run `make down` first, then run `make unbootstrap` and check Terraform's proposed deletions before confirming.
+This removes the alerts, email subscription, budget, schedule group and scheduler role. It also deactivates the cost allocation tag.
+
+## Layout
+| Path                                 | Applied by                 | What it does                                                                              |
+| ------------------------------------ | -------------------------- | ----------------------------------------------------------------------------------------- |
+| `infra/terraform/bootstrap/`         | `make bootstrap`, once     | Sets up alerts, AWS budget, cost allocation tag, schedule group, the scheduler's role + more  |
+| `infra/terraform/bootstrap/`         | `make unbootstrap`         | Removes the shared resources and deactivates the cost allocation tag                      |
+| `infra/terraform/`                   | `make up/extend/down`      | key pair, security group, the instance, its schedules, and its `ansible_host` for Ansible |
+| `infra/ansible/`                     | `make up/extend/down/status/sync` | Sets up the instance, copies local checkout + more                                 |
+| `infra/ansible/inventory/group_vars/all.yml`   |                  | Reference place for Ansible constants                                                     | 
+| `infra/terraform/modules/constants/` |                            | Reference place for Terraform constant names and ARNs                                     |
+| `ansible.cfg`                        | your editor, not `make`    | Lets editors (e.g. VS Code's Ansible extension) find `infra/ansible`'s collections and roles |
+
+- Terraform states and caches + session info (`infra/.session/`) are local and git-ignored.
+
+## Billing Guards
+
+- SNS subscription sends alerts to you; see below.
+  - `make up` requires that the SNS topic has a confirmed subscription for `alerts_email` in `terraform.tfvars.json` (i.e. you've confirmed the email AWS sends to you).
+- Only one benchmark instance at a time is supported.
+- The instance type and the estimated and maximum total session costs for the instance are printed by `make up`.
+- Instances start with 1 to 12 hours lifetime, 2 by default.
+  - `make extend` can add more hours, capped at 12 hours remaining.
+- The instance will try to power off and terminate itself at the deadline to stop the bills.
+- EventBridge Scheduler will also try to terminate the instance at the deadline.
+  - If it fails, the setup will try to alert you via email (see below).
+- `make down` will try to destroy the **session** and terminate the billable materials.
+  - It'll then check to ensure the resources are indeed gone, and will fail otherwise.
+  - The bootstrap resources will remain and are expected to cost $0.1/month or less.
+
+### Alerts
+
+| Email                      | When                                                                                                                      |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Spot Instance interruption | AWS warns that it will interrupt the current benchmark instance. [Notices are best effort](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-instance-termination-notices.html), and email can arrive late. |
+| Terminates in 15 min       | 15 minutes before the deadline                                                                                            |
+| Schedule failed            | AWS reports a failed call to send the 15-minute warning or terminate the benchmark instance.                              |
+| Budget exceeded            | The month's actual cost of resources tagged `mahdibm-materials-costs=bootstrap` or `=session` passes the budget amount you set in the config file |
+
+- Session alerts come through the SNS topic and end with SNS's unsubscribe link.
+- `make down` removes the session alerts. The monthly budget stays active so it can catch delayed charges.
+- Budgets uses AWS billing data that is "updated at least once per day" ([Budgets best practices](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-best-practices.html)).
+  - So budget alerts are usually sent with some hours of delay.
+
+## Permissions
+
+- Your AWS login stays on your own computer.
+- The setup creates no AWS user for its own, and doesn't copy the login session to the ephemeral instance.
+- The instance has no AWS access. It has no instance role so it can't peek at the AWS account's resources.
+- `make aws ARGS='login'` requires the AWS-managed `SignInLocalDevelopmentAccess` policy ([AWS CLI docs](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html)) if you're not root (which you shouldn't be).
+- Tables exclude `sts:GetCallerIdentity` which runs frequently for self-awareness and doesn't require a permission.
+
+### AWS Calls
+
+| Target                       | What it might call                                                                                                                                                                                                                                                                  |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `make bootstrap`             | Terraform + `ec2:DescribeVpcs` via Ansible                                                                                                                                                                                                                                          |
+| `make unbootstrap`           | Terraform + `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `scheduler:ListSchedules` via Ansible                                                                                                                                                                                   |
+| `make aws`                   | The AWS CLI command that is passed via `ARGS`                                                                                                                                                                                                                                               |
+| `make aws ARGS='login'`      | `aws login`                                                                                                                                                                                                                                                                         |
+| `make check-quota`           | `servicequotas:GetServiceQuota`, `servicequotas:ListRequestedServiceQuotaChangeHistoryByQuota`, `iam:GetRole` (Spot Instances) via Ansible                                                                                                                                          |
+| `make prepare-for-bootstrap` | `make check-quota` + `sns:ListTagsForResource`, `ce:ListCostAllocationTags` via Ansible                                                                                                                                                                                             |
+| `make list-machines`         | `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings`, `ec2:DescribeSubnets`, `ec2:DescribeSpotPriceHistory`, `pricing:GetProducts` via Ansible                                                                                                                          |
+| `make up`                    | Terraform + `ec2:DescribeInstances`, `ec2:DescribeSpotPriceHistory`, `scheduler:GetSchedule` via Ansible, then SSH                                                                                                                                                                     |
+| `make up` (new)              | `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings`, `ec2:DescribeSubnets`, `ec2:DescribeVpcs`, `ec2:DescribeVolumes`, `scheduler:ListSchedules`, `sns:GetTopicAttributes`, `sns:ListSubscriptionsByTopic`, `pricing:GetProducts`, `signin:ListSessions`, `iam:GetRole`, `servicequotas:GetServiceQuota` via Ansible |
+| `make extend`                | Terraform + `ec2:DescribeInstances`, `ec2:DescribeSpotPriceHistory`, `scheduler:GetSchedule`, `signin:ListSessions` via Ansible, then SSH                                                                                                                                           |
+| `make down`                  | Terraform + `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `scheduler:ListSchedules` via Ansible                                                                                                                                                                                   |
+| `make status`                | `ec2:DescribeInstances`, `ec2:DescribeSpotPriceHistory`, `scheduler:GetSchedule` via Ansible                                                                                                                                                                                        |
+| `make ssh`, `make sync`      | Only SSH                                                                                                                                                                                                                                                                            |
+
+### AWS Calls of Terraform
+
+The tables list IAM actions per resource.   
+
+Bootstrap's Terraform stack:
+
+| Resource                       | Create Actions                                                                         | Read Actions                                                          | Delete Actions                                                |
+| ------------------------------ | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `aws_sns_topic`                | `sns:CreateTopic`, `sns:TagResource`, `sns:SetTopicAttributes`                         | `sns:GetTopicAttributes`, `sns:ListTagsForResource`                   | `sns:DeleteTopic`                                             |
+| `aws_sns_topic_policy`         | `sns:SetTopicAttributes`                                                               | `sns:GetTopicAttributes`                                              | `sns:SetTopicAttributes`                                      |
+| `aws_sns_topic_subscription`   | `sns:Subscribe`, `sns:GetSubscriptionAttributes`                                       | `sns:GetSubscriptionAttributes`                                       | `sns:Unsubscribe`                                             |
+| `aws_ce_cost_allocation_tag`   | `ce:UpdateCostAllocationTagsStatus`                                                    | `ce:ListCostAllocationTags`                                           | `ce:UpdateCostAllocationTagsStatus` (sets the tag inactive)   |
+| `aws_budgets_budget`           | `budgets:ModifyBudget`, `budgets:TagResource`, `budgets:ViewBudget`                    | `budgets:ViewBudget`, `budgets:ListTagsForResource`                   | `budgets:ModifyBudget`                                        |
+| `aws_scheduler_schedule_group` | `scheduler:CreateScheduleGroup`, `scheduler:TagResource`, `scheduler:GetScheduleGroup` | `scheduler:GetScheduleGroup`, `scheduler:ListTagsForResource`         | `scheduler:DeleteScheduleGroup`, `scheduler:GetScheduleGroup` |
+| `aws_iam_role`                 | `iam:CreateRole`, `iam:TagRole`, `iam:GetRole`                                         | `iam:GetRole`, `iam:ListRolePolicies`, `iam:ListAttachedRolePolicies` | `iam:ListInstanceProfilesForRole`, `iam:DeleteRole`           |
+| `aws_iam_role_policy`          | `iam:PutRolePolicy`                                                                    | `iam:GetRolePolicy`                                                   | `iam:DeleteRolePolicy`                                        |
+
+Session's Terraform stack:
+
+| Resource                                       | Create and Update Actions                                                                                                                                                              | Read Actions                                                                                                                                                                                                                      | Delete Actions                                                                                    |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `aws_key_pair`                                 | `ec2:ImportKeyPair`, `ec2:CreateTags`                                                                                                                                                  | `ec2:DescribeKeyPairs`                                                                                                                                                                                                            | `ec2:DeleteKeyPair`                                                                               |
+| `aws_security_group`                           | `ec2:CreateSecurityGroup`, `ec2:CreateTags`, `ec2:DescribeSecurityGroups`, `ec2:RevokeSecurityGroupEgress` (AWS's default rules)                                                       | `ec2:DescribeSecurityGroups`                                                                                                                                                                                                      | `ec2:DescribeNetworkInterfaces`, `ec2:DeleteSecurityGroup`, `ec2:DescribeSecurityGroups`          |
+| `aws_vpc_security_group_ingress_rule`          | `ec2:AuthorizeSecurityGroupIngress`, `ec2:ModifySecurityGroupRules`, `ec2:CreateTags`                                                                                                                                  | `ec2:DescribeSecurityGroupRules`                                                                                                                                                                                                  | `ec2:RevokeSecurityGroupIngress`                                                                  |
+| `aws_vpc_security_group_egress_rule`           | `ec2:AuthorizeSecurityGroupEgress`, `ec2:CreateTags`                                                                                                                                   | `ec2:DescribeSecurityGroupRules`                                                                                                                                                                                                  | `ec2:RevokeSecurityGroupEgress`                                                                   |
+| `aws_instance`                                 | `ec2:DescribeImages`, `ec2:RunInstances`, `ec2:CreateTags`, `ec2:DescribeInstances`, `ec2:ModifyInstanceAttribute`                                                                     | `ec2:DescribeInstances`, `ec2:DescribeInstanceTypes`, `ec2:DescribeVpcs`, `ec2:DescribeVolumes`, `ec2:DescribeInstanceAttribute`, plus possibly `ec2:DescribeInstanceCreditSpecifications` and `ec2:DescribeSpotInstanceRequests` | `ec2:TerminateInstances`, `ec2:DescribeInstances`, plus `ec2:CancelSpotInstanceRequests` for Spot Instances |
+| `aws_cloudwatch_metric_alarm`                  | `cloudwatch:PutMetricAlarm`, `cloudwatch:TagResource`                                                                                                                                  | `cloudwatch:DescribeAlarms`, `cloudwatch:ListTagsForResource`                                                                                                                                                                     | `cloudwatch:DeleteAlarms`                                                                         |
+| `aws_cloudwatch_event_rule` (Spot Instances)   | `events:PutRule`, `events:TagResource`, `events:DescribeRule`                                                                                                                          | `events:DescribeRule`, `events:ListTagsForResource`                                                                                                                                                                               | `events:DeleteRule`                                                                               |
+| `aws_cloudwatch_event_target` (Spot Instances) | `events:PutTargets`                                                                                                                                                                    | `events:ListTargetsByRule`                                                                                                                                                                                                        | `events:RemoveTargets`                                                                            |
+| `aws_scheduler_schedule`                       | `scheduler:CreateSchedule`, `scheduler:UpdateSchedule` (for `make extend`), `iam:PassRole` on the Scheduler's role                                                                     | `scheduler:GetSchedule`                                                                                                                                                                                                           | `scheduler:DeleteSchedule`                                                                        |
+| data sources                                   | `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings`, `ec2:DescribeVpcs`, `ec2:DescribeVpcAttribute`, `ec2:DescribeRouteTables`, `ec2:DescribeSubnets`, `ssm:GetParameter` |                                                                                                                                                                                                                                   |                                                                                                   |
+
+### Roles
+
+The setup creates a `mahdibm-materials-scheduler` role which is assumed only by EventBridge Scheduler (`scheduler.amazonaws.com`) for schedules in the `mahdibm-materials` group of this account (`aws:SourceAccount` and `aws:SourceArn`, as [AWS recommends](https://docs.aws.amazon.com/scheduler/latest/UserGuide/cross-service-confused-deputy-prevention.html)).
+
+| Action                  | Granted On Resource                                         | Granted On Condition                                 |
+| ----------------------- | ------------------------------------------------ | ----------------------------------------- |
+| `ec2:TerminateInstances` | `arn:aws:ec2:<region>:<account>:instance/*`     | `aws:ResourceTag/Project = mahdibm-materials`   |
+| `sns:Publish`           | the alerts topic                                 |                                           |
+
+
+## Costs Overview
+
+- **EC2 instance**: the price that `make up` prints.
+  - See [EC2 Spot pricing](https://aws.amazon.com/ec2/spot/pricing/) or [EC2 On-Demand pricing](https://aws.amazon.com/ec2/pricing/on-demand/) if you used `--market on-demand` for more info.
+- **Root disk**: 30 GiB gp3, ~$0.003 / hour on `us-east-2`. See [EBS pricing](https://aws.amazon.com/ebs/pricing/).
+- **Public IPv4 address**: $0.005 per hour. See [AWS price list for VPC in us-east-2](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonVPC/current/us-east-2/index.json).
+- **The alerts**: free if you stay within their generous limits.
+  - SNS: 1,000 emails per month for free, then $2.00 per 100,000. See [AWS price list for SNS in us-east-2](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonSNS/current/us-east-2/index.json).
+  - Scheduler: 14 million invocations per month for free. See [EventBridge pricing](https://aws.amazon.com/eventbridge/pricing/).
+  - CloudWatch alarm: free for the account's first 10 alarms, then $0.10 / month / alarm. See [CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/).
+  - EventBridge: AWS's own events are free.
+  - Budgets: monitoring is free. See [Budgets pricing](https://aws.amazon.com/aws-cost-management/aws-budgets/pricing/).
+
+## Instance Type Options
+
+See [EC2 Instance Types](https://aws.amazon.com/ec2/instance-types/) for all `--type` options that AWS offers.
+Here are a few of them.   
+`make up` looks up the prices on-the-fly and informs you.   
+
+> [!TIP]
+> You can use `make list-machines` to retrieve a list of candidate instance types.   
+> For example: `make list-machines ARGS='--min-gen 8 --pmu'`.\
+> Ensure you're logged in, via `make aws ARGS='login'`.   
+> Use `make list-machines ARGS='--help'` for more info.   
+
+
+| Type             | CPU                        | Architecture | vCPUs | On-Demand USD/h | Spot USD/h | Hardware counters |
+| ---------------- | -------------------------- | ------------ | ----- | --------------- | ---------- | ----------------- |
+| `c7i.metal-24xl` | Intel Xeon Sapphire Rapids | x86_64       | 96    | ~4.28           | ~1.28      | all               |
+| `c8a.metal-24xl` | AMD EPYC 9R45              | x86_64       | 96    | ~5.17           | ~1.65      | all               |
+| `c8i.metal-48xl` | Intel Xeon 6               | x86_64       | 192   | ~9.00           | ~0.90      | all               |
+| `c8g.metal-24xl` | AWS Graviton4              | arm64        | 96    | ~3.82           | ~1.34      | all               |
+| `c9g.12xlarge`   | AWS Graviton5              | arm64        | 48    | ~2.08           | ~0.57      | all               |
+| `c7g.metal`      | AWS Graviton3              | arm64        | 64    | ~2.31           | ~0.60      | all               |
+| `c7i.xlarge`     | Intel Xeon Sapphire Rapids | x86_64       | 4     | ~0.18           | ~0.06      | a reduced set     |
+| `c8g.xlarge`     | AWS Graviton4              | arm64        | 4     | ~0.16           | ~0.06      | a reduced set     |
+
+- Prices can differ for different regions on different months, so take those as mere hints.
+  - Prices above are for `us-east-2` (Ohio) in December 2026.
+  - Spot prices move all the time. `make up` prints the current one. `make status` and `make extend` also mention the updated price.
+  - Spot prices differ per region and type. `eu-north-1` (Stockholm) was 50+% cheaper, but supports no `c8a.metal-24xl` or `c9g.12xlarge`.
+  - The region comes from the AWS profile. You can `make unbootstrap` and re-do the infra in a new region.
+- The ones with `metal` are bare metal instances typically granting you access to the whole socket/chipset without a hypervisor.
+  - Some non-metal sizes also have all hardware counters ([AWS Graviton performance runbook](https://aws.github.io/graviton/perfrunbook/debug_hw_perf.html)) but it typically doesn't help the pricing anyway.
+  - Some other small instances like `c9gd.medium` which can cost only $0.005 / hour as a Spot Instance also support most PMUs.
+- `nosmt` which is set on all instances disables Simultaneous Multithreading (aka Hyper-threading) so will halve the CPU count number for most Intel and some AMD instances which have 2 threads per core.
+
+## Known Limits
+
+- Your looked-up IPv4 address is stored in the local git-ignored session variables and Terraform state and in the EC2 security group, if you omit `--ssh-ip` or use `--ssh-ip self-ip`.
+  - This is to limit the SSH access to your public IP address.
+  - The SSH key exchange is post-quantum only when your OpenSSH is updated and supports it.
+- Always run `make down` when done, to fully stop the session alerts and avoid other false-positives.
+  - Even after when AWS reclaims a Spot Instance.
+- The budget can only see costs related to the allocation tag, after the `mahdibm-materials-costs` tag key is activated.
+  - It typically has a delay of a few hours. So related alerts will also have delays.

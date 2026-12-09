@@ -1,0 +1,315 @@
+---
+- name: Snapshot the mahdibm-materials checkout
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    sync_index_file: "{{ bench_session_dir }}/snapshot.index"
+    sync_file_list: "{{ bench_session_dir }}/sync-files"
+    sync_git_environment:
+      GIT_INDEX_FILE: "{{ sync_index_file }}"
+
+  tasks:
+    - name: Require a session
+      ansible.builtin.assert:
+        that:
+          - groups['benchmark'] | length == 1
+        fail_msg: "No benchmark instance in the local inventory. Run `make status` to check the session before syncing."
+        quiet: true
+
+    - name: Remove the previous snapshot index
+      ansible.builtin.file:
+        path: "{{ sync_index_file }}"
+        state: absent
+
+    - name: Read HEAD into the snapshot index
+      ansible.builtin.command:
+        argv:
+          - git
+          - read-tree
+          - HEAD
+        chdir: "{{ bench_repository_dir }}"
+      environment: "{{ sync_git_environment }}"
+      changed_when: true
+
+    - name: Add the working tree to the snapshot index
+      ansible.builtin.command:
+        argv:
+          - git
+          - add
+          - --all
+          - --
+          - .
+          - ":(exclude,glob){{ bench_session_dir_in_repository | replace('.', '[.]') }}/**"
+        chdir: "{{ bench_repository_dir }}"
+      environment: "{{ sync_git_environment }}"
+      changed_when: true
+
+    - name: Write the snapshot tree
+      ansible.builtin.command:
+        argv:
+          - git
+          - write-tree
+        chdir: "{{ bench_repository_dir }}"
+      environment: "{{ sync_git_environment }}"
+      register: sync_tree
+      changed_when: false
+
+    - name: Resolve HEAD
+      ansible.builtin.command:
+        argv:
+          - git
+          - rev-parse
+          - --verify
+          - HEAD
+        chdir: "{{ bench_repository_dir }}"
+      register: sync_head_commit
+      changed_when: false
+
+    - name: Resolve the tree of HEAD
+      ansible.builtin.command:
+        argv:
+          - git
+          - rev-parse
+          - --verify
+          - "HEAD^{tree}"
+        chdir: "{{ bench_repository_dir }}"
+      register: sync_head_tree
+      changed_when: false
+
+    - name: List the snapshot files
+      ansible.builtin.command:
+        argv:
+          - git
+          - ls-tree
+          - -r
+          - -z
+          - --name-only
+          - "{{ sync_tree.stdout }}"
+        chdir: "{{ bench_repository_dir }}"
+        strip_empty_ends: false
+      register: sync_tree_files
+      changed_when: false
+
+    - name: Save the file list for rsync
+      ansible.builtin.copy:
+        dest: "{{ sync_file_list }}"
+        content: "{{ sync_tree_files.stdout }}"
+        mode: "u=rw,g=,o="
+      diff: false
+
+    - name: Record the snapshot
+      ansible.builtin.set_fact:
+        snapshot_files: "{{ sync_tree_files.stdout }}"
+        snapshot_commit: "{{ sync_head_commit.stdout }}"
+        snapshot_dirty: "{{ sync_tree.stdout != sync_head_tree.stdout }}"
+
+    - name: Show the snapshot
+      ansible.builtin.debug:
+        msg: >-
+          Syncing commit {{ snapshot_commit | bench_color('value') }}
+          {{ 'with uncommitted changes' | bench_color('value') if snapshot_dirty else 'with no local changes' }}
+          (tree {{ sync_tree.stdout }})
+
+- name: Sync the mahdibm-materials snapshot to the benchmark instance
+  hosts: benchmark
+
+  vars:
+    sync_directory: /home/ubuntu/mahdibm-materials
+    sync_record_path: /home/ubuntu/mahdibm-materials.snapshot
+    sync_file_list: "{{ bench_session_dir }}/sync-files"
+    sync_previous_file_list: "{{ bench_session_dir }}/synced-files"
+    sync_pending_file_list: "{{ bench_session_dir }}/sync-pending-files"
+    sync_fingerprint_script: "{{ lookup('ansible.builtin.file', 'sync.py') }}"
+    snapshot_files: "{{ hostvars['localhost'].snapshot_files }}"
+    snapshot_commit: "{{ hostvars['localhost'].snapshot_commit }}"
+    snapshot_dirty: "{{ hostvars['localhost'].snapshot_dirty }}"
+    sync_path_separator: "\x00"
+    sync_current_paths: "{{ snapshot_files.split(sync_path_separator) | reject('equalto', '') | list }}"
+    sync_previous_paths: "{{ sync_previous_manifest.split(sync_path_separator) | reject('equalto', '') | list }}"
+    sync_manifest_paths: "{{ sync_current_paths + sync_previous_paths + (sync_pending_fingerprints | list) }}"
+    sync_recovered_paths: "{{ sync_recovery.stdout | default('[]') | from_json }}"
+    sync_recovered_current_paths: "{{ sync_recovered_paths | intersect(sync_current_paths) | difference(sync_previous_paths) }}"
+    sync_managed_paths: "{{ sync_previous_paths | union(sync_recovered_paths) }}"
+    sync_new_paths: "{{ sync_current_paths | difference(sync_managed_paths) }}"
+    sync_parent_paths: >-
+      {%- set parents = namespace(groups={}) -%}
+      {%- for group, paths in {'current': sync_current_paths, 'previous': sync_managed_paths}.items() -%}
+        {%- set directories = namespace(paths=[]) -%}
+        {%- for path in paths -%}
+          {%- set parts = path.split('/') -%}
+          {%- for depth in range(1, parts | length) -%}
+            {%- set directories.paths = directories.paths + [parts[:depth] | join('/')] -%}
+          {%- endfor -%}
+        {%- endfor -%}
+        {%- set parents.groups = parents.groups | combine({group: directories.paths | unique(case_sensitive=true) | list}) -%}
+      {%- endfor -%}
+      {{ parents.groups }}
+    sync_find_args: >-
+      {%- set paths = namespace(args=['-path', '.']) -%}
+      {%- for path in sync_parent_paths.current | union(sync_parent_paths.previous) -%}
+        {%- set paths.args = paths.args + ['-o', '-path', './' ~ (path | regex_escape)] -%}
+      {%- endfor -%}
+      {{ ['find', '-P', '.', '(', '('] + paths.args + [')', '-o', '-prune', ')'] }}
+    sync_existing_paths: >-
+      {{ sync_path_probe.results[0].stdout.split(sync_path_separator) | select('match', '^[.]/') | map('regex_replace', '^[.]/', '') | list }}
+    sync_existing_directories: >-
+      {{ sync_path_probe.results[1].stdout.split(sync_path_separator) | select('match', '^[.]/') | map('regex_replace', '^[.]/', '') | list }}
+    sync_owned_paths: "{{ sync_existing_paths | intersect(sync_managed_paths) | difference(sync_existing_directories) }}"
+    sync_removed_paths: "{{ sync_owned_paths | difference(sync_current_paths) | sort(case_sensitive=true) }}"
+    sync_conflicting_paths: >-
+      {{ (sync_existing_paths | intersect(sync_current_paths) | difference(sync_owned_paths))
+      | union(sync_existing_paths | intersect(sync_parent_paths.current) | difference(sync_existing_directories + sync_removed_paths))
+      | sort(case_sensitive=true) }}
+
+  tasks:
+    - name: Read the completed and pending transfer manifests
+      ansible.builtin.set_fact:
+        sync_previous_manifest: "{{ lookup('ansible.builtin.file', sync_previous_file_list, rstrip=false, errors='ignore') | default('', true) }}"
+        sync_pending_fingerprints: >-
+          {{ lookup('ansible.builtin.file', sync_pending_file_list, errors='ignore') | default('{}', true) | from_json }}
+
+    - name: Validate the snapshot variables
+      ansible.builtin.assert:
+        that:
+          - snapshot_files is string
+          - sync_pending_fingerprints is mapping
+          - sync_manifest_paths | map('split', '/') | flatten | intersect(['', '.', '..', '.git']) | length == 0
+          - sync_manifest_paths | select('match', '^' ~ (bench_session_dir_in_repository | regex_escape) ~ '(/|$)') | length == 0
+          - snapshot_commit is defined
+          - snapshot_commit is string
+          - snapshot_commit is match('^[0-9a-f]{40}$')
+          - snapshot_dirty is defined
+          - snapshot_dirty is boolean
+        fail_msg: >-
+          The snapshot must contain repository-relative paths, a 40-hex commit and a boolean dirty flag. Run `{{ 'sync' | bench_command }}` again.
+        quiet: true
+
+    - name: Create the snapshot directory
+      ansible.builtin.file:
+        path: "{{ sync_directory }}"
+        state: directory
+        follow: false
+        mode: "u=rwx,g=rx,o=rx"
+
+    - name: Verify files from an interrupted transfer
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_python_interpreter }}"
+          - -c
+          - "{{ sync_fingerprint_script }}"
+          - recover
+          - "{{ sync_directory }}"
+        stdin: "{{ sync_pending_fingerprints | to_json }}"
+        expand_argument_vars: false
+      register: sync_recovery
+      changed_when: false
+      when: sync_pending_fingerprints | length > 0
+
+    - name: Inspect the affected remote paths without following links
+      ansible.builtin.command:
+        argv: "{{ sync_find_args + __path_filter + ['-print0'] }}"
+        chdir: "{{ sync_directory }}"
+        expand_argument_vars: false
+        strip_empty_ends: false
+      loop:
+        - []
+        - ['-type', 'd']
+      loop_control:
+        loop_var: __path_filter
+      register: sync_path_probe
+      changed_when: false
+
+    - name: Protect remote paths that block the snapshot
+      ansible.builtin.assert:
+        that: sync_conflicting_paths | length == 0
+        fail_msg: >-
+          Move the conflicting paths on the benchmark instance, then run `{{ 'sync' | bench_command }}` again: {{ sync_conflicting_paths | to_json }}
+        quiet: true
+
+    - name: Fingerprint new files before transferring them
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - "{{ sync_fingerprint_script }}"
+          - capture
+          - "{{ bench_repository_dir }}"
+        stdin: "{{ sync_new_paths | to_json }}"
+        expand_argument_vars: false
+      delegate_to: localhost
+      register: sync_new_fingerprints
+      changed_when: false
+      when: sync_new_paths | length > 0
+
+    - name: Remove files deleted from the snapshot
+      ansible.builtin.command:
+        argv: "{{ ['rm', '-f', '--'] + sync_removed_paths }}"
+        chdir: "{{ sync_directory }}"
+        expand_argument_vars: false
+      changed_when: true
+      when: sync_removed_paths | length > 0
+
+    - name: Remember the files recovered from the interrupted transfer
+      ansible.builtin.copy:
+        dest: "{{ sync_previous_file_list }}"
+        content: >-
+          {{ (sync_previous_paths + sync_recovered_current_paths) | sort(case_sensitive=true) | join(sync_path_separator) ~ sync_path_separator }}
+        mode: "u=rw,g=,o="
+      delegate_to: localhost
+      diff: false
+      when: sync_recovered_current_paths | length > 0
+
+    - name: Remember the fingerprints for the pending transfer
+      ansible.builtin.copy:
+        dest: "{{ sync_pending_file_list }}"
+        content: "{{ sync_new_fingerprints.stdout | default('{}') }}"
+        mode: "u=rw,g=,o="
+      delegate_to: localhost
+      diff: false
+      when: sync_new_paths | length > 0 or sync_pending_fingerprints | length > 0
+
+    - name: Sync the snapshot files
+      vars:
+        ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Syncing' | bench_color('progress') }} the checkout…"
+      ansible.posix.synchronize:
+        src: "{{ bench_repository_dir }}/"
+        dest: "{{ sync_directory }}/"
+        archive: true
+        checksum: true
+        delete: false
+        owner: false
+        group: false
+        verify_host: true
+        use_ssh_args: true
+        rsync_opts:
+          - --from0
+          - "--files-from={{ sync_file_list | quote }}"
+          - --no-recursive
+          - --omit-dir-times
+      register: sync_transfer
+
+    - name: Remember the synced files
+      ansible.builtin.copy:
+        dest: "{{ sync_previous_file_list }}"
+        content: "{{ snapshot_files }}"
+        mode: "u=rw,g=,o="
+      delegate_to: localhost
+      diff: false
+
+    - name: Clear the pending transfer manifest
+      ansible.builtin.file:
+        path: "{{ sync_pending_file_list }}"
+        state: absent
+      delegate_to: localhost
+      when: sync_new_paths | length > 0 or sync_pending_fingerprints | length > 0
+
+    - name: Record the synced snapshot
+      ansible.builtin.copy:
+        dest: "{{ sync_record_path }}"
+        content: |
+          commit={{ snapshot_commit }}
+          dirty={{ snapshot_dirty | lower }}
+          synced_at={{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}
+        mode: "u=rw,g=r,o=r"

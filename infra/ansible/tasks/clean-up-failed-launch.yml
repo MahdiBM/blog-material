@@ -1,0 +1,74 @@
+---
+- name: clean-up-failed-launch | Keep the reason the launch failed
+  ansible.builtin.set_fact:
+    up_launch_error: "{{ bench_terraform_error }}"
+
+- name: clean-up-failed-launch | Clean up the failed launch
+  block:
+    - name: clean-up-failed-launch | Check what Terraform managed to create
+      ansible.builtin.import_tasks: read-session.yml
+      vars:
+        ansible_callback_diy_runner_on_failed_msg: ""
+
+    - name: clean-up-failed-launch | Destroy resources from the failed launch
+      cloud.terraform.terraform:
+        project_path: "{{ bench_terraform_dir }}"
+        state: absent
+        variables_files:
+          - "{{ bench_tfvars_file }}"
+      when: bench_session_exists
+      register: up_cleanup
+      failed_when: up_cleanup is failed or up_cleanup.state != 'absent'
+      no_log: true
+      vars:
+        ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Checking' | bench_color('progress') }} for resources to clean up…"
+        ansible_callback_diy_runner_on_failed_msg: ""
+
+    - name: clean-up-failed-launch | Check for remaining resources
+      ansible.builtin.import_tasks: list-leftovers.yml
+      vars:
+        leftovers_instance_states: "{{ bench_instance_states }}"
+        leftovers_retries: 0
+        ansible_callback_diy_runner_on_failed_msg: ""
+
+    - name: clean-up-failed-launch | Require an empty session
+      ansible.builtin.assert:
+        that:
+          - not bench_has_leftovers
+        fail_msg: "{{ bench_leftover_summary }}"
+        quiet: true
+      vars:
+        ansible_callback_diy_runner_on_failed_msg: ""
+
+    - name: clean-up-failed-launch | Remove the failed session
+      ansible.builtin.file:
+        path: "{{ bench_session_dir }}"
+        state: absent
+  rescue:
+    - name: clean-up-failed-launch | Report both errors
+      ansible.builtin.fail:
+        msg: |-
+          {{ up_launch_error }}
+          Could not verify cleanup: {{ bench_terraform_error }}
+          Run `make down` now.
+
+- name: clean-up-failed-launch | Report the launch error
+  ansible.builtin.fail:
+    msg: |-
+      {{ up_launch_error }}
+      {% if up_launch_error is search('InsufficientInstanceCapacity|SpotMaxPriceTooLow|Unsupported') %}
+      Could not launch {{ up_instance_type }} in {{ up_availability_zone | default(up_zone, true) | default(bench_region, true) }}.
+      {% if up_other_offers | length > 0 %}
+      You can try the next cheapest zone with `{{ 'up' | bench_command(zone=up_other_offers[0].zone) }}`.
+      {% else %}
+      You can try another zone with --zone <zone>, pick another instance type, or try again later.
+      {% endif %}
+      {% elif up_launch_error is search('MaxSpotInstanceCountExceeded|VcpuLimitExceeded|InstanceLimitExceeded') %}
+      {{ up_instance_type }} needs {{ up_vcpus }} vCPUs. This launch would exceed the {{ up_market | title }} Instance quota in {{ bench_region }}.
+      {% if up_instance_type is match(bench_standard_instance_pattern) %}
+      Run `make check-quota` and check how many vCPUs are already in use.
+      {% else %}
+      Check the {{ up_market | title }} Instance quota for this instance family in AWS Service Quotas.
+      {% endif %}
+      {% endif %}
+      {{ 'Verified' | bench_color('success') }} that no session resources remain.

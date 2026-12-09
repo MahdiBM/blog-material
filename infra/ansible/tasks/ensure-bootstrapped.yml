@@ -1,0 +1,87 @@
+---
+- name: ensure-bootstrapped | Check the once-per-account setup
+  vars:
+    up_alerts_topic_arn: "arn:aws:sns:{{ bench_region }}:{{ bench_account_id }}:{{ bench_alerts_topic_name }}"
+    up_spot_interruption_rule_arn: "arn:aws:events:{{ bench_region }}:{{ bench_account_id }}:rule/{{ bench_spot_interruption_rule_name }}"
+    up_alerts_attributes: "{{ (up_alerts_topic.stdout | from_json).Attributes }}"
+  block:
+    - name: ensure-bootstrapped | Read the alerts topic
+      ansible.builtin.command:
+        argv:
+          - aws
+          - sns
+          - get-topic-attributes
+          - --topic-arn
+          - "{{ up_alerts_topic_arn }}"
+          - --profile
+          - "{{ bench_aws_profile }}"
+          - --region
+          - "{{ bench_region }}"
+          - --output
+          - json
+      register: up_alerts_topic
+      changed_when: false
+      failed_when: up_alerts_topic.rc != 0 and '(NotFound)' not in up_alerts_topic.stderr
+
+    - name: ensure-bootstrapped | Require the current alerts policy
+      ansible.builtin.assert:
+        that:
+          - up_alerts_topic.rc == 0
+          - up_spot_events.get('Effect') == 'Allow'
+          - "'SNS:Publish' in [up_spot_events.get('Action')] | flatten"
+          - up_alerts_topic_arn in [up_spot_events.get('Resource')] | flatten
+          - "'events.amazonaws.com' in [up_spot_events.get('Principal', {}).get('Service')] | flatten"
+          - "[up_spot_event_source_arns] | flatten == [up_spot_interruption_rule_arn]"
+        fail_msg: >-
+          The once-per-account setup is missing or outdated in region '{{ bench_region }}'.
+          Run `make bootstrap` (infra/README.md). If it was done in another region, set that region in the AWS profile.
+        quiet: true
+      vars:
+        up_alerts_policy: "{{ up_alerts_attributes.Policy | default('{}') | from_json }}"
+        up_spot_events: >-
+          {{ up_alerts_policy.Statement | default([])
+          | selectattr('Sid', 'defined') | selectattr('Sid', 'equalto', 'SpotInterruptions') | first | default({}) }}
+        up_spot_event_source_arns: "{{ up_spot_events.get('Condition', {}).get('ArnEquals', {}).get('aws:SourceArn') }}"
+
+    - name: ensure-bootstrapped | Read the confirmed email subscriptions
+      ansible.builtin.command:
+        argv:
+          - aws
+          - sns
+          - list-subscriptions-by-topic
+          - --topic-arn
+          - "{{ up_alerts_topic_arn }}"
+          - --query
+          - "Subscriptions[?Protocol=='email' && starts_with(SubscriptionArn, 'arn:')].Endpoint"
+          - --output
+          - json
+          - --profile
+          - "{{ bench_aws_profile }}"
+      register: up_confirmed_emails
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: ensure-bootstrapped | Require confirmation of the configured email address
+      ansible.builtin.assert:
+        that:
+          - up_confirmed_emails.rc == 0
+          - up_alerts_email | length > 0
+          - up_alerts_email in up_confirmed_emails.stdout | from_json
+        fail_msg: |-
+          {% if up_confirmed_emails.rc != 0 %}
+          Could not verify the alerts email. Check sns:ListSubscriptionsByTopic access, then retry `{{ 'up' | bench_command }}`.
+          {{ up_confirmed_emails.stderr | trim }}
+          {% elif not up_alerts_email %}
+          Set alerts_email in {{ up_bootstrap_file }} and run `make bootstrap`.
+          {% else %}
+          The email address configured in {{ up_bootstrap_file }} has no confirmed alerts subscription.
+          Confirm AWS's 'Subscription Confirmation' email, then retry `{{ 'up' | bench_command }}`.
+          If the address changed, run `make bootstrap` first.
+          {% endif %}
+        quiet: true
+      vars:
+        up_bootstrap_file: "{{ bench_terraform_dir }}/bootstrap/terraform.tfvars.json"
+        up_alerts_email: >-
+          {{ (lookup('ansible.builtin.file', up_bootstrap_file, errors='ignore') | default('{}', true) | from_json).alerts_email
+          | default('') }}

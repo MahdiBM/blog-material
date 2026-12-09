@@ -1,0 +1,152 @@
+---
+- name: Check the Standard EC2 vCPU quotas and access to Spot Instances
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  tasks:
+    - name: Read both quotas and their request history
+      vars:
+        ansible_callback_diy_runner_on_ok_msg: ""
+      block:
+        - name: Read the AWS profile
+          ansible.builtin.import_tasks: ../tasks/read-aws-profile.yml
+
+        - name: Read the Standard quotas for Spot Instances and On-Demand Instances
+          ansible.builtin.include_tasks: ../tasks/read-vcpu-quota.yml
+          loop: "{{ bench_markets }}"
+          loop_control:
+            loop_var: quota_market
+
+        - name: Read quota requests for Spot Instances and On-Demand Instances
+          ansible.builtin.command:
+            argv:
+              - aws
+              - service-quotas
+              - list-requested-service-quota-change-history-by-quota
+              - --service-code
+              - ec2
+              - --quota-code
+              - "{{ bench_standard_quota_codes[quota_market] }}"
+              - --region
+              - "{{ bench_region }}"
+              - --output
+              - json
+              - --profile
+              - "{{ bench_aws_profile }}"
+          register: quota_requests
+          changed_when: false
+          failed_when: false
+          loop: "{{ bench_markets }}"
+          loop_control:
+            loop_var: quota_market
+
+        - name: Group the requests by market
+          ansible.builtin.set_fact:
+            quota_history: "{{ quota_history | default({}) | combine({__result.quota_market: requests}) }}"
+          vars:
+            requests: "{{ (__result.stdout | from_json).RequestedQuotas if __result.rc == 0 else none }}"
+          loop: "{{ quota_requests.results }}"
+          loop_control:
+            loop_var: __result
+            label: "{{ __result.quota_market | title }} Instances"
+
+    - name: Show both applied quotas and the outcome of each request
+      vars:
+        quota_request_styles:
+          APPROVED: success
+          PENDING: warning
+          CASE_OPENED: warning
+          NOT_APPROVED: error
+          DENIED: error
+          INVALID_REQUEST: error
+      ansible.builtin.debug:
+        msg: |-
+          {% macro stamp(value) -%}
+          {{ '%Y-%m-%d %H:%M:%S' | strftime(value | int) if value is number else (value | replace('T', ' '))[:19] }}
+          {%- endmacro %}
+          {% macro updated(request) -%}
+          {% if request.LastUpdated is defined and request.LastUpdated != request.Created %} · updated {{ stamp(request.LastUpdated) }}{% endif %}
+          {%- endmacro %}
+          Standard EC2 vCPU quotas in {{ bench_region | bench_color('value') }}
+          `make list-machines` shows vCPUs per instance. Each limit includes the vCPUs already in use for that market.
+          {% for market in bench_markets %}
+          {% set limit = bench_vcpu_quotas[market] %}
+          {% set applied = '%d vCPUs' | format(limit) if limit is not none else 'unavailable' %}
+            {{ market | title }} Instances: {{ applied | bench_color('warning' if limit is none else 'error' if limit == 0 else 'limit') }}
+          {% if quota_history[market] is none %}
+              {{ 'Request history unavailable.' | bench_color('warning') }} Check AWS Service Quotas for pending requests.
+          {% else %}
+          {% for request in quota_history[market] | sort(attribute='Created', reverse=true) %}
+          {% set status = request.Status | replace('_', ' ') | capitalize %}
+          {% set outcome = status | bench_color(quota_request_styles.get(request.Status)) %}
+          {% set note = ' (see AWS Support for the outcome)' if request.Status == 'CASE_CLOSED' else '' %}
+              {{ stamp(request.Created) }} · {{ request.DesiredValue | int }} vCPUs requested · {{ outcome }}{{ note }}{{ updated(request) }}
+          {% else %}
+              No quota requests found.
+          {% endfor %}
+          {% endif %}
+          {% endfor %}
+
+    - name: Check access to Spot Instances independently of quota increases
+      block:
+        - name: Read the service-linked role for Spot Instances
+          ansible.builtin.import_tasks: ../tasks/read-spot-role.yml
+          vars:
+            ansible_callback_diy_runner_on_ok_msg: ""
+
+        - name: Show whether Spot Instances are enabled for this setup
+          ansible.builtin.debug:
+            msg: |-
+              {% if bench_spot_role.rc != 0 %}
+              {{ 'Service-linked role missing.' | bench_color('warning') }} To launch Spot Instances, create {{ bench_spot_service_linked_role }} once.
+                {{ bench_create_spot_role | bench_color('command') }}
+              {% elif bench_vcpu_quotas.spot is none %}
+              Service-linked role ready. {{ 'Quota unknown.' | bench_color('warning') }} Check the Standard Spot Instance quota in AWS Service Quotas.
+              {% elif bench_vcpu_quotas.spot == 0 %}
+              {{ 'Spot Instance quota is zero.' | bench_color('error') }} The role is ready. Follow the instructions below for Spot Instances before launching.
+              {% else %}
+              {{ 'Spot Instances are enabled for this setup.' | bench_color('success') }} No action needed if the instance fits the quota.
+              {% endif %}
+      always:
+        - name: Suggest increases for both Standard quotas
+          ansible.builtin.debug:
+            msg: |-
+
+              If these limits are too low
+              {{ quota_suggestions | trim | indent(2, first=true) }}
+          vars:
+            quota_request: service-quotas request-service-quota-increase --service-code ec2
+            quota_suggestions: |-
+              {% for market in bench_markets if bench_vcpu_quotas[market] is not none %}
+              {% set requests = quota_history[market] %}
+              {% set pending = requests | default([], true) | selectattr('Status', 'in', ['PENDING', 'CASE_OPENED'])
+                 | map(attribute='DesiredValue') | map('int') | max | default(0) %}
+              {% set limit = [bench_vcpu_quotas[market], pending] | max %}
+              {% set target = bench_quota_request_steps | select('gt', limit) | first | default(2 * limit) %}
+              {% set code = bench_standard_quota_codes[market] %}
+              {{ market | title }} Instances ({{ (target ~ ' vCPUs') | bench_color('value') }})
+              {% if market == 'on-demand' %}
+                Skip the On-Demand quota increase if you only plan to use Spot Instances.
+                We recommend Spot Instances for these benchmarks because they usually cost less.
+              {% endif %}
+              {% if pending %}
+                {{ ('AWS is reviewing a request for ' ~ pending ~ ' vCPUs.') | bench_color('warning') }} After approval, request {{ target }} if needed.
+              {% elif requests is none %}
+                Run this only if AWS Service Quotas shows {{ 'no pending request' | bench_color('warning') }}.
+              {% endif %}
+              {% set args = '%s --quota-code %s --desired-value %d --region %s' | format(quota_request, code, target, bench_region) %}
+                {{ "make aws ARGS='%s'" | format(args) | bench_color('command') }}
+              {% endfor %}
+          when: quota_suggestions is truthy
+
+    - name: Require readable vCPU quotas
+      ansible.builtin.assert:
+        that:
+          - none not in bench_vcpu_quotas.values()
+        fail_msg: >-
+          Could not verify both Standard quotas. Check servicequotas:GetServiceQuota access in {{ bench_region }},
+          then run `make check-quota` again.
+        quiet: true
+      vars:
+        ansible_callback_diy_runner_on_ok_msg: ""

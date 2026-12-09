@@ -1,0 +1,68 @@
+---
+- name: list-leftovers | List the project's instances that are left
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ec2
+      - describe-instances
+      - --profile
+      - "{{ bench_aws_profile }}"
+      - --filters
+      - "{{ bench_tag_filter }}"
+      - "Name=instance-state-name,Values={{ leftovers_instance_states | join(',') }}"
+      - --query
+      - "Reservations[].Instances[].[InstanceId,State.Name]"
+      - --output
+      - json
+  register: bench_leftover_instances
+  changed_when: false
+  retries: "{{ leftovers_retries }}"
+  delay: 10
+  until: >-
+    bench_leftover_instances.rc != 0 or bench_leftover_instances.stdout | from_json | length == 0
+    or bench_leftover_instances.attempts | default(1) > leftovers_retries
+
+- name: list-leftovers | List the project's volumes that are left
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ec2
+      - describe-volumes
+      - --profile
+      - "{{ bench_aws_profile }}"
+      - --filters
+      - "{{ bench_tag_filter }}"
+      - "Name=status,Values={{ bench_volume_states | join(',') }}"
+      - --query
+      - "Volumes[].[VolumeId,State]"
+      - --output
+      - json
+  register: bench_leftover_volumes
+  changed_when: false
+  retries: "{{ leftovers_retries }}"
+  delay: 10
+  until: >-
+    bench_leftover_volumes.rc != 0 or bench_leftover_volumes.stdout | from_json | length == 0
+    or bench_leftover_volumes.attempts | default(1) > leftovers_retries
+
+- name: list-leftovers | List the schedules that are left
+  ansible.builtin.command:
+    argv:
+      - aws
+      - scheduler
+      - list-schedules
+      - --profile
+      - "{{ bench_aws_profile }}"
+      - --group-name
+      - "{{ bench_project }}"
+      - --query
+      - "Schedules[].[Name,State]"
+      - --output
+      - json
+  register: bench_leftover_schedules
+  changed_when: false
+  retries: "{{ leftovers_retries }}"
+  delay: 10
+  until: >-
+    bench_leftover_schedules.rc != 0 or bench_leftover_schedules.stdout | from_json | length == 0
+    or bench_leftover_schedules.attempts | default(1) > leftovers_retries

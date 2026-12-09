@@ -1,0 +1,70 @@
+---
+- name: update-ssh-access | Write the new SSH ranges with the current AWS lifetime
+  ansible.builtin.copy:
+    dest: "{{ bench_ssh_tfvars_file }}"
+    content: "{{ bench_saved_vars | combine(up_ssh_variables, current_session) | to_nice_json }}\n"
+    mode: "u=rw,g=,o="
+  no_log: true
+  vars:
+    current_session:
+      hours: "{{ bench_session_outputs.hours }}"
+      alert_cost_summary: "{{ bench_session_outputs.alert_cost_summary | default(none) }}"
+
+- name: update-ssh-access | Change only the session's SSH rules
+  vars:
+    up_ssh_plan: "{{ bench_session_dir }}/ssh.tfplan"
+  block:
+    - name: update-ssh-access | Plan the SSH rule changes
+      ansible.builtin.import_tasks: plan-session-update.yml
+      vars:
+        plan_tfvars_file: "{{ bench_ssh_tfvars_file }}"
+        plan_file_path: "{{ up_ssh_plan }}"
+        plan_description: SSH rule changes
+
+    - name: update-ssh-access | Refuse to change anything except the SSH rules
+      ansible.builtin.assert:
+        that:
+          - >-
+            bench_plan_changes
+            | rejectattr('address', 'match', '^aws_vpc_security_group_ingress_rule\.ssh\[')
+            | length == 0
+        fail_msg: Terraform would change more than the SSH rules.
+        quiet: true
+      vars:
+        ansible_callback_diy_runner_on_failed_msg: ""
+
+    - name: update-ssh-access | Apply the checked SSH rules
+      cloud.terraform.terraform:
+        project_path: "{{ bench_terraform_dir }}"
+        state: present
+        plan_file: "{{ up_ssh_plan }}"
+      register: up_ssh_apply
+      failed_when: up_ssh_apply is failed or up_ssh_apply.state != 'present'
+      no_log: true
+      vars:
+        ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Updating' | bench_color('progress') }} the SSH rules…"
+        ansible_callback_diy_runner_on_failed_msg: ""
+
+    - name: update-ssh-access | Save only the new SSH ranges
+      ansible.builtin.copy:
+        content: "{{ bench_saved_vars | combine(up_ssh_variables) | to_nice_json }}\n"
+        dest: "{{ bench_tfvars_file }}"
+        mode: "u=rw,g=,o="
+      no_log: true
+  rescue:
+    - name: update-ssh-access | Report the failed update
+      ansible.builtin.fail:
+        msg: |-
+          Could not update SSH access. The existing instance was kept.
+          {{ bench_terraform_error }}
+          Check `make status`, then retry `{{ 'up' | bench_command }}` or run `make down`.
+  always:
+    - name: update-ssh-access | Remove the temporary plan and variables
+      ansible.builtin.file:
+        path: "{{ __file }}"
+        state: absent
+      loop:
+        - "{{ up_ssh_plan }}"
+        - "{{ bench_ssh_tfvars_file }}"
+      loop_control:
+        loop_var: __file

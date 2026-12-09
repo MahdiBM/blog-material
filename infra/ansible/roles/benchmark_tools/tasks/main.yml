@@ -1,0 +1,118 @@
+---
+- name: Copy set-perf-mode script
+  ansible.builtin.copy:
+    src: files/set-perf-mode
+    dest: /usr/bin/set-perf-mode
+    owner: root
+    group: root
+    mode: "u=rwx,g=rx,o=rx"
+  tags:
+    - set_perf_mode
+
+- name: Install set-perf-mode service unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/set-perf-mode.service
+    content: |
+      [Unit]
+      Description=Apply performance mode for benchmarks
+      After=basic.target
+      Before=ssh.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=true
+      User={{ ansible_user }}
+      ExecStart=/usr/bin/set-perf-mode performance
+
+      [Install]
+      WantedBy=multi-user.target
+    owner: root
+    group: root
+    mode: "u=rw,g=r,o=r"
+  tags:
+    - set_perf_mode
+
+- name: Enable performance mode at boot
+  ansible.builtin.systemd_service:
+    name: set-perf-mode.service
+    enabled: true
+    daemon_reload: true
+  tags:
+    - set_perf_mode
+
+- name: Copy run-with-priority script
+  ansible.builtin.copy:
+    src: files/run-with-priority
+    dest: /usr/bin/run-with-priority
+    owner: root
+    group: root
+    mode: "u=rwx,g=rx,o=rx"
+  tags:
+    - run_with_priority
+
+- name: Copy reserve-benchmark-cpus script
+  ansible.builtin.copy:
+    src: files/reserve-benchmark-cpus
+    dest: /usr/bin/reserve-benchmark-cpus
+    owner: root
+    group: root
+    mode: "u=rwx,g=rx,o=rx"
+  tags:
+    - cpu_reservation
+
+- name: Install reserve-benchmark-cpus service unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/reserve-benchmark-cpus.service
+    content: |
+      [Unit]
+      Description=Reserve every CPU but 0 for the SSH user's benchmarks
+      After=basic.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=true
+      ExecStart=/usr/bin/reserve-benchmark-cpus
+
+      [Install]
+      WantedBy=multi-user.target
+    owner: root
+    group: root
+    mode: "u=rw,g=r,o=r"
+  notify: Reload systemd
+  tags:
+    - cpu_reservation
+
+- name: Enable reserve-benchmark-cpus service
+  ansible.builtin.systemd_service:
+    name: reserve-benchmark-cpus.service
+    state: started
+    enabled: true
+    daemon_reload: true
+  tags:
+    - cpu_reservation
+
+- name: Start interactive SSH logins in the benchmark checkout
+  ansible.builtin.blockinfile:
+    path: ~/.bashrc
+    create: true
+    mode: "0644"
+    marker: "# {mark} ANSIBLE MANAGED BLOCK: benchmark checkout"
+    block: |
+      if shopt -q login_shell && [[ $- == *i* && -n ${SSH_TTY:-} && -d "$HOME/{{ bench_project }}" ]]; then
+        cd -- "$HOME/{{ bench_project }}" || return
+      fi
+  become: false
+
+- name: Seed the benchmark user's Bash history
+  ansible.builtin.copy:
+    dest: ~/.bash_history
+    content: |
+      lscpu
+      systemctl list-timers bench-deadline.timer
+      swift --version
+      swift package benchmark list
+      run-with-priority swift package benchmark
+    mode: "u=rw,g=,o="
+    force: false
+  become: false
+  diff: false

@@ -1,0 +1,70 @@
+import json
+import unittest
+from decimal import Decimal
+from unittest.mock import patch
+
+from infra.ansible.playbooks.filter_plugins import machines, terminal
+
+
+class ProcessorColorTests(unittest.TestCase):
+    @patch.dict("os.environ", {"TERM": "xterm-256color", "NO_COLOR": ""})
+    def test_vendor_colors_preserve_the_architecture_and_plain_output(self):
+        for background in ("dark", "light", None):
+            palette = terminal.bench_palette(True, background)
+            self.assertNotEqual(palette["purple"], palette["orange"])
+            for cpu, color in (("Intel Xeon", "purple"), ("4th Gen AMD EPYC", "orange")):
+                row = ("c8.large", "x86_64", "-", "-", "-", cpu, 2, "4", "-")
+                colored = machines.format_row(row, 20, palette)
+                self.assertIn(f"\033[{palette[color]}m{cpu}", colored)
+                self.assertIn(f"\033[{palette['purple']}mx86_64", colored)
+                self.assertNotIn("\033", machines.format_row(row, 20, {}))
+
+
+class SpotOfferTests(unittest.TestCase):
+    def test_selects_the_cheapest_positive_price_per_eligible_zone(self):
+        zones = machines.bench_machine_zones(
+            '["c8g.large/az-a", "c8g.large/az-b", "c8g.large/az-c", "m8g.large/az-d"]',
+            '["az-a", "az-b", "az-d"]',
+        )
+        prices = json.dumps([
+            {"type": "c8g.large", "zone": zone, "price": price}
+            for zone, price in (
+                ("az-a", "10"), ("az-b", "3"), ("az-b", "2"), ("az-c", "0.01"),
+                ("az-d", "0.02"), ("az-a", "0"), ("az-b", "-1"), ("az-a", "NaN"),
+                ("az-a", "Infinity"), ("az-a", "invalid"),
+            )
+        ])
+
+        self.assertEqual(machines.bench_spot_offers(zones, prices), {
+            "c8g.large": [{"zone": "az-b", "price": "2"}, {"zone": "az-a", "price": "10"}],
+        })
+
+    def test_list_keeps_regionally_offered_types_and_recommends_a_usable_offer(self):
+        names = ("c8g.metal", "m8g.metal")
+        specs = json.dumps([
+            {"type": name, "architectures": ["arm64"], "metal": True, "spot": True, "vcpus": 64, "memory": 65536}
+            for name in names
+        ])
+        zones = machines.bench_machine_zones('["c8g.metal/az-a", "m8g.metal/az-b"]', '["az-b"]')
+        prices = json.dumps([
+            {"type": "c8g.metal", "zone": "az-a", "price": "0.01"},
+            {"type": "m8g.metal", "zone": "az-b", "price": "0.25"},
+        ])
+        options = dict.fromkeys(("family", "min_gen", "max_gen", "min_cpu", "max_cpu", "arch", "pmu"), "")
+        options.update(bare_metal=True, palette={})
+        on_demand = dict.fromkeys(names, (Decimal("1"), "CPU"))
+
+        with patch.object(machines, "on_demand_products", return_value=on_demand), patch.object(
+            machines, "spot_interruptions", return_value={}
+        ):
+            table = machines.benchmark_machines(specs, zones, prices, "", "eu-central-1", options)
+            without_spot = machines.benchmark_machines(specs, zones, "[]", "", "eu-central-1", options)
+            no_match = machines.benchmark_machines("[]", zones, prices, "", "eu-central-1", options)
+
+        self.assertIn("You can broaden the filters", without_spot)
+        self.assertNotIn("make up", without_spot)
+        self.assertIn("make list-machines ARGS=--help", no_match)
+
+        self.assertIn("Cheapest Spot Instance with full CPU counters ($0.2500/h)", table)
+        self.assertIn("make up ARGS='--type m8g.metal --hours 1 --market spot'", table)
+        self.assertRegex(table, r"c8g\.metal\s+arm64\s+-\s+-\s+full")

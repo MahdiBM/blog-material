@@ -1,0 +1,64 @@
+---
+- name: read-aws-profile | Check the AWS login
+  ansible.builtin.command:
+    argv:
+      - aws
+      - sts
+      - get-caller-identity
+      - --profile
+      - "{{ bench_aws_profile }}"
+      - --output
+      - json
+  register: bench_caller_identity
+  changed_when: false
+  failed_when: false
+
+- name: read-aws-profile | Require a usable AWS login
+  ansible.builtin.assert:
+    that:
+      - bench_caller_identity.rc == 0
+    fail_msg: |-
+      {% if bench_login_error is search('config profile .* could not be found', ignorecase=true) %}
+      AWS profile '{{ bench_aws_profile }}' was not found.
+      Run `make aws ARGS='login'` to create it, then retry.
+      {% elif bench_login_error is search('SSO (token|session)|aws sso login', ignorecase=true) %}
+      No active AWS IAM Identity Center session for profile '{{ bench_aws_profile }}'.
+      Run `make aws ARGS='sso login'`, then retry.
+      {% elif bench_login_error is search('NoCredentials|Unable to locate credentials|ExpiredToken|aws login|login session token', ignorecase=true) %}
+      No active AWS login for profile '{{ bench_aws_profile }}'.
+      Run `make aws ARGS='login'`, then retry.
+      {% else %}
+      Could not verify AWS profile '{{ bench_aws_profile }}'. Check the credentials and connection to AWS, then retry.
+      {{ bench_login_error }}
+      {% endif %}
+    quiet: true
+  vars:
+    bench_login_error: "{{ bench_caller_identity.stderr | default('') | trim or bench_caller_identity.msg }}"
+
+- name: read-aws-profile | Read the AWS profile's region
+  ansible.builtin.command:
+    argv:
+      - aws
+      - configure
+      - get
+      - region
+      - --profile
+      - "{{ bench_aws_profile }}"
+  register: bench_profile_region
+  changed_when: false
+  failed_when: false
+
+- name: read-aws-profile | Require a region in the AWS profile
+  ansible.builtin.assert:
+    that:
+      - bench_profile_region.rc == 0
+      - bench_profile_region.stdout | length > 0
+    fail_msg: |-
+      The AWS profile '{{ bench_aws_profile }}' has no region.
+      Set it with: `make aws ARGS='configure set region <region>'`
+    quiet: true
+
+- name: read-aws-profile | Record the AWS account and region
+  ansible.builtin.set_fact:
+    bench_account_id: "{{ (bench_caller_identity.stdout | from_json).Account }}"
+    bench_region: "{{ bench_profile_region.stdout }}"

@@ -1,0 +1,112 @@
+---
+- name: Check the regional vCPU quotas and the service-linked role for Spot Instances
+  ansible.builtin.import_playbook: check-quota.yml
+
+- name: Check the project's cost allocation tag in SNS and AWS Billing
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    prepare_cost_tag: "{{ bench_project }}-costs"
+    prepare_topic_tags:
+      - Key: "{{ bench_tag_key }}"
+        Value: "{{ bench_project }}"
+      - Key: ManagedBy
+        Value: terraform
+      - Key: "{{ prepare_cost_tag }}"
+        Value: bootstrap
+
+  tasks:
+    - name: Read the tags on the project's SNS topic
+      ansible.builtin.command:
+        argv:
+          - aws
+          - sns
+          - list-tags-for-resource
+          - --resource-arn
+          - "arn:aws:sns:{{ bench_region }}:{{ bench_account_id }}:{{ bench_alerts_topic_name }}"
+          - --region
+          - "{{ bench_region }}"
+          - --output
+          - json
+          - --profile
+          - "{{ bench_aws_profile }}"
+      register: prepare_topic
+      changed_when: false
+      failed_when: false
+      vars:
+        ansible_callback_diy_runner_on_ok_msg: ""
+
+    - name: Require access to the project's SNS topic tags
+      ansible.builtin.assert:
+        that:
+          - prepare_topic.rc == 0 or prepare_topic.stderr is search('\((Resource)?NotFound(Exception)?\)')
+        fail_msg: |-
+          Could not check the SNS topic '{{ bench_alerts_topic_name }}' in {{ bench_region }}.
+          Check sns:ListTagsForResource access, then retry `make prepare-for-bootstrap`.
+          {{ prepare_topic.stderr | trim }}
+        quiet: true
+      vars:
+        ansible_callback_diy_runner_on_ok_msg: ""
+
+    - name: Require the existing topic to have the project's bootstrap tags
+      ansible.builtin.assert:
+        that:
+          - prepare_topic_tags | difference((prepare_topic.stdout | from_json).Tags | default([])) | length == 0
+        fail_msg: >-
+          The SNS topic '{{ bench_alerts_topic_name }}' in {{ bench_region }} already exists with different tags.
+          Check the topic's ownership before running `make bootstrap`.
+        quiet: true
+      when: prepare_topic.rc == 0
+      vars:
+        ansible_callback_diy_runner_on_ok_msg: ""
+
+    - name: Check whether AWS Billing has discovered the project's cost allocation tag
+      ansible.builtin.command:
+        argv:
+          - aws
+          - ce
+          - list-cost-allocation-tags
+          - --tag-keys
+          - "{{ prepare_cost_tag }}"
+          - --region
+          - "{{ bench_billing_region }}"
+          - --output
+          - json
+          - --profile
+          - "{{ bench_aws_profile }}"
+      register: prepare_billing
+      changed_when: false
+      failed_when: false
+      vars:
+        ansible_callback_diy_runner_on_ok_msg: ""
+
+    - name: Show the cost allocation tag's status and any remaining steps
+      ansible.builtin.debug:
+        msg: |-
+
+          {% if prepare_billing.rc != 0 %}
+          {{ 'Cost tag check failed.' | bench_color('warning') }} Check ce:ListCostAllocationTags access and retry `make prepare-for-bootstrap`.
+            {{ prepare_billing.stderr | trim }}
+          {% elif prepare_tag_status == 'Active' %}
+          {{ 'Cost tag ready.' | bench_color('success') }} No action needed.
+          {% elif prepare_tag_status == 'Inactive' %}
+          {{ 'Cost tag inactive.' | bench_color('warning') }} `make bootstrap` will request activation for {{ prepare_cost_tag }}. No separate step needed.
+          {% elif prepare_topic.rc == 0 %}
+          {{ 'Waiting for AWS.' | bench_color('warning') }} The SNS topic is tagged, but AWS Billing hasn't listed {{ prepare_cost_tag }} yet.
+            This can take up to 24 hours after tagging. You can run `make prepare-for-bootstrap` again to check.
+            If the tag is still missing after 24 hours, check that Cost Explorer, Budgets or a cost report is enabled.
+          {% else %}
+          {{ 'Optional' | bench_color('value') }} · Create the SNS topic early
+            AWS can take up to 24 hours to find the cost tag {{ prepare_cost_tag }} after the topic is created.
+            You can run this command now or let `make bootstrap` create the topic later.
+              {{ prepare_create_topic | bench_color('command') }}
+          {% endif %}
+      vars:
+        prepare_tag_status: >-
+          {{ (prepare_billing.stdout | from_json).CostAllocationTags | default([])
+          | selectattr('TagKey', 'equalto', prepare_cost_tag) | map(attribute='Status') | first | default('') }}
+        prepare_create_topic: >-
+          make aws ARGS='sns create-topic --name {{ bench_alerts_topic_name }} --tags
+          {% for tag in prepare_topic_tags %}Key={{ tag.Key }},Value={{ tag.Value }} {% endfor %}--region {{ bench_region }}'

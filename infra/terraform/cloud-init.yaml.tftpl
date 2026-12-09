@@ -1,0 +1,29 @@
+#cloud-config
+ssh_keys:
+  ed25519_private: |
+    ${indent(4, trimspace(ssh_host_private_key))}
+  ed25519_public: ${jsonencode(trimspace(ssh_host_public_key))}
+write_files:
+  - path: /etc/systemd/system/bench-deadline.service
+    content: |
+      [Unit]
+      Description=Power off at the session deadline, which terminates the instance
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/bin/systemctl poweroff
+  - path: /etc/systemd/system/bench-deadline.timer
+    content: |
+      [Unit]
+      Description=Trigger bench-deadline.service at the session deadline
+
+      [Timer]
+      OnCalendar=${deadline_calendar} UTC
+      Persistent=true
+      AccuracySec=1s
+
+      [Install]
+      WantedBy=timers.target
+runcmd:
+  - systemctl daemon-reload
+  - systemctl enable --now bench-deadline.timer

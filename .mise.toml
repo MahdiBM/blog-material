@@ -1,0 +1,11 @@
+min_version = "2026.11.14"
+
+[tools]
+terraform = "1.17.2"
+tflint = "0.66.0"
+awscli = "2.42.5"
+uv = "0.13.10"
+
+[settings]
+lockfile = true
+idiomatic_version_file_enable_tools = []

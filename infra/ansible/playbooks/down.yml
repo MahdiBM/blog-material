@@ -1,0 +1,128 @@
+---
+- name: Destroy the benchmark session
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    down_fallback_instance_type: t3.micro
+    down_placeholder_public_key: ssh-ed25519 placeholder
+    down_placeholder_private_key: "-----BEGIN OPENSSH PRIVATE KEY-----"
+    down_instance_type: "{{ bench_session_outputs.instance_type | default(down_fallback_instance_type) }}"
+    down_placeholder_variables:
+      account_id: "{{ bench_session_outputs.account_id }}"
+      region: "{{ bench_session_outputs.region }}"
+      instance_type: "{{ down_instance_type }}"
+      hours: 1
+      hourly_price_usd: "0"
+      market: on-demand
+      ssh_self_ip: false
+      ssh_cidrs: [192.0.2.1/32]
+      ssh_client_public_key: "{{ down_placeholder_public_key }}"
+      ssh_host_public_key: "{{ down_placeholder_public_key }}"
+      ssh_host_private_key: "{{ down_placeholder_private_key }}"
+
+  tasks:
+    - name: Read the session
+      ansible.builtin.import_tasks: ../tasks/read-session.yml
+
+    - name: Check the AWS login
+      ansible.builtin.import_tasks: ../tasks/check-aws-login.yml
+
+    - name: Check for the session's Terraform variables
+      ansible.builtin.stat:
+        path: "{{ bench_tfvars_file }}"
+      register: down_tfvars_file
+
+    - name: Destroy the session
+      when: bench_session_exists
+      block:
+        - name: Create a file for placeholder variables
+          ansible.builtin.tempfile:
+            state: file
+            suffix: .tfvars.json
+          register: down_placeholder_file
+          when: not down_tfvars_file.stat.exists
+
+        - name: Write the placeholder variables
+          ansible.builtin.copy:
+            dest: "{{ down_placeholder_file.path }}"
+            content: "{{ down_placeholder_variables | to_nice_json }}\n"
+            mode: "u=rw,g=,o="
+          when: not down_tfvars_file.stat.exists
+
+        - name: Warn about the placeholder variables
+          ansible.builtin.debug:
+            msg: >-
+              WARNING: The saved settings file '{{ bench_tfvars_file }}' is missing.
+              Cleanup will use Terraform's record of the session with temporary settings. No new instance will be created.
+          when: not down_tfvars_file.stat.exists
+
+        - name: Destroy the session with Terraform
+          cloud.terraform.terraform:
+            project_path: "{{ bench_terraform_dir }}"
+            state: absent
+            variables_files:
+              - "{{ bench_tfvars_file if down_tfvars_file.stat.exists else down_placeholder_file.path }}"
+          register: down_destroy
+          failed_when: down_destroy is failed or down_destroy.state != 'absent'
+          no_log: true
+          vars:
+            ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Removing' | bench_color('progress') }} any session resources…"
+            ansible_callback_diy_runner_on_failed_msg: ""
+      rescue:
+        - name: Report the failed destroy
+          ansible.builtin.fail:
+            msg: |-
+              Terraform failed to destroy the session in '{{ bench_terraform_dir }}':
+              {{ bench_terraform_error }}
+              Run `{{ 'down' | bench_command }}` again. For manual cleanup in the AWS console, delete only resources tagged {{ bench_project }}-costs=session
+              and any remaining session schedules (terminate, warning) in the '{{ bench_project }}' group.
+              Keep the schedule group and all other bootstrap resources.
+      always:
+        - name: Remove the placeholder variables
+          ansible.builtin.file:
+            path: "{{ down_placeholder_file.path }}"
+            state: absent
+          when: down_placeholder_file.path is defined
+
+    - name: Report the empty local state before checking AWS
+      ansible.builtin.debug:
+        msg: No resources in the local session state. Checking AWS for anything left behind…
+      when: not bench_session_exists
+
+    - name: Wait for the session's resources to disappear
+      ansible.builtin.import_tasks: ../tasks/list-leftovers.yml
+      vars:
+        leftovers_instance_states: "{{ bench_instance_states }}"
+        leftovers_retries: 6
+
+    - name: Require that nothing is left
+      ansible.builtin.assert:
+        that:
+          - not bench_has_leftovers
+        fail_msg: |-
+          Resources are left in region '{{ bench_region }}':
+          {{ bench_leftover_summary }}
+          {% if bench_session_exists %}
+          Run `{{ 'down' | bench_command }}` again, or remove the listed resources in the AWS console.
+          {% else %}
+          This checkout has no record of those resources. Run `make down` in the original checkout
+          or remove the listed resources in the AWS console.
+          {% endif %}
+        quiet: true
+
+    - name: Remove the session directory
+      ansible.builtin.file:
+        path: "{{ bench_session_dir }}"
+        state: absent
+
+    - name: Report what was verified
+      ansible.builtin.debug:
+        msg:
+          - "{{ 'Session cleanup complete.' | bench_color('success') }}"
+          - "Verified in {{ bench_region | bench_color('value') }} for {{ bench_tag_key }}={{ bench_project }}"
+          - "  No instances in the states {{ bench_instance_states | join(', ') }}"
+          - "  No volumes in the states {{ bench_volume_states | join(', ') }}"
+          - "  No schedules in the group '{{ bench_project }}'"
+          - "Local session directory cleared: {{ bench_session_dir }}"

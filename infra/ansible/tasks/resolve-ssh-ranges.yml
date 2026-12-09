@@ -1,0 +1,67 @@
+---
+- name: resolve-ssh-ranges | Ask before looking up the public IP address
+  when: up_ssh_ip | length == 0
+  block:
+    - name: resolve-ssh-ranges | Require a terminal for the prompt
+      ansible.builtin.assert:
+        that:
+          - interactive | bool
+        fail_msg: --ssh-ip is not set and there is no terminal to ask. Pass --ssh-ip self-ip or --ssh-ip <cidr>[,<cidr>].
+        quiet: true
+
+    - name: resolve-ssh-ranges | Confirm the public IP lookup
+      confirm_on_enter:
+        prompt: >-
+          SSH connections to the instance will only be allowed from your public IPv4 address.
+
+          To your IPv4 address, the setup will ask AWS's {{ 'https://checkip.amazonaws.com' | bench_color('value') }}.
+
+          You can pass {{ '--ssh-ip self-ip' | bench_color('value') }} in ARGS to {{ '`make up`' | bench_color('command') }} to skip this question or
+          {{ '--ssh-ip <cidr>[,<cidr>]' | bench_color('value') }} to also skip the lookup.
+
+          Opening SSH to everyone is also possible (via {{ '--ssh-ip 0.0.0.0/0' | bench_color('error') }}) but is discouraged.
+
+          {{ 'Press Enter to continue' | bench_color('success') }} contacting AWS's IP lookup API,
+
+          or {{ 'type anything else to reject and stop' | bench_color('warning') }}
+      register: up_prompt
+
+    - name: resolve-ssh-ranges | Stop unless the lookup was confirmed
+      ansible.builtin.assert:
+        that:
+          - up_prompt.confirmed
+        fail_msg: Stopped, nothing was created.
+        quiet: true
+
+- name: resolve-ssh-ranges | Ask AWS for the public IPv4 address
+  ansible.builtin.command:
+    argv:
+      - curl
+      - --ipv4
+      - --silent
+      - --show-error
+      - --fail
+      - --max-time
+      - "10"
+      - https://checkip.amazonaws.com
+  register: up_public_ip
+  changed_when: false
+  failed_when: false
+  no_log: true
+  when: up_self_ip
+
+- name: resolve-ssh-ranges | Require one public IPv4 address
+  ansible.builtin.assert:
+    that:
+      - up_public_ip.rc == 0
+      - up_public_ip.stdout is match(up_ipv4_pattern ~ '$')
+    fail_msg: Could not get a public IPv4 address from AWS. Retry or pass --ssh-ip <cidr>[,<cidr>].
+    quiet: true
+  when: up_self_ip
+
+- name: resolve-ssh-ranges | Record the allowed SSH ranges
+  ansible.builtin.set_fact:
+    up_ssh_variables:
+      ssh_self_ip: "{{ up_self_ip }}"
+      ssh_cidrs: "{{ [up_public_ip.stdout ~ '/32'] if up_self_ip else up_ssh_ip.split(',') | unique | list }}"
+  no_log: true

@@ -1,0 +1,41 @@
+---
+- name: Check the prerequisites for the shared AWS resources
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  tasks:
+    - name: Check the AWS login and region
+      ansible.builtin.import_tasks: ../tasks/read-aws-profile.yml
+
+    - name: Require the default VPC before bootstrapping
+      ansible.builtin.import_tasks: ../tasks/require-default-vpc.yml
+      when: bootstrap_action == 'bootstrap'
+
+    - name: Protect active sessions before removing the shared resources
+      when: bootstrap_action == 'unbootstrap'
+      block:
+        - name: Read the session's Terraform state
+          ansible.builtin.import_tasks: ../tasks/read-session.yml
+
+        - name: Require an empty session state
+          ansible.builtin.assert:
+            that:
+              - not bench_session_exists
+            fail_msg: The Terraform state still contains session resources. Run `make down` first.
+            quiet: true
+
+        - name: Check AWS for remaining session resources
+          ansible.builtin.import_tasks: ../tasks/list-leftovers.yml
+          vars:
+            leftovers_instance_states: "{{ bench_instance_states }}"
+            leftovers_retries: 0
+
+        - name: Require the session to be gone before deleting its scheduler
+          ansible.builtin.assert:
+            that:
+              - not bench_has_leftovers
+            fail_msg: |-
+              Session resources remain in {{ bench_region }}. Run `make down` first.
+              {{ bench_leftover_summary }}
+            quiet: true

@@ -1,0 +1,35 @@
+---
+profile: production
+
+exclude_paths:
+  - .ansible/
+
+loop_var_prefix: "^(__|{role}_)"
+
+var_naming_pattern: "^[a-z_][a-z0-9_]*$"
+
+use_default_rules: true
+
+skip_list:
+  - risky-shell-pipe
+
+enable_list:
+  - args
+  - empty-string-compare
+  - no-log-password
+  - no-same-owner
+  - name[prefix]
+  - galaxy-version-incorrect
+  - yaml
+
+warn_list:
+  - experimental
+
+offline: true
+
+kinds:
+  - playbook: "**/playbooks/*.{yml,yaml}"
+  - galaxy: "**/galaxy.{yml,yaml}"
+  - tasks: "**/tasks/*.{yml,yaml}"
+  - vars: "**/vars/*.{yml,yaml}"
+  - meta: "**/meta/main.{yml,yaml}"

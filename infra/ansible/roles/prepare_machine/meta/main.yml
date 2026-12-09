@@ -1,0 +1,16 @@
+---
+galaxy_info:
+  author: MahdiBM
+  description: Prepares and hardens the mahdibm-materials benchmark instance
+  license: MIT-0
+  min_ansible_version: "2.22"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - resolute
+
+dependencies: []
+
+collections:
+  - devsec.hardening
+  - ansible.posix

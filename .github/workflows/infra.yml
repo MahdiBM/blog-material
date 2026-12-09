@@ -1,0 +1,95 @@
+name: infra
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+on:
+  pull_request: { types: [opened, reopened, synchronize] }
+  push: { branches: [main] }
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -Eeuo pipefail {0}
+
+jobs:
+  terraform-lint:
+    runs-on: ubuntu-26.04
+
+    timeout-minutes: 10
+
+    permissions:
+      contents: read # For checking out the repository
+
+    steps:
+      - name: Check out ${{ github.event.repository.name }}
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: 2026.11.14
+
+      - name: Restore the Terraform providers
+        if: ${{ runner.debug != '1' }}
+        id: restore-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: infra/.terraform/plugin-cache
+          key: "${{ github.event.repository.name }}-terraform-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('./infra/terraform/.terraform.lock.hcl', './infra/terraform/bootstrap/.terraform.lock.hcl') }}"
+
+      - name: Lint
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: make check-terraform
+
+      - name: Cache the Terraform providers
+        if: ${{ runner.debug != '1' && steps.restore-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: infra/.terraform/plugin-cache
+          key: "${{ github.event.repository.name }}-terraform-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('./infra/terraform/.terraform.lock.hcl', './infra/terraform/bootstrap/.terraform.lock.hcl') }}"
+
+  ansible-lint:
+    runs-on: ubuntu-26.04
+
+    timeout-minutes: 10
+
+    permissions:
+      contents: read # For checking out the repository
+
+    steps:
+      - name: Check out ${{ github.event.repository.name }}
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: 2026.11.14
+
+      - name: Restore Python, the Python packages and the Ansible collections
+        if: ${{ runner.debug != '1' }}
+        id: restore-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/uv
+            ~/.local/share/uv/python
+            infra/ansible/.ansible/collections
+          key: "${{ github.event.repository.name }}-ansible-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('./infra/ansible/.python-version', './infra/ansible/uv.lock', './infra/ansible/requirements.yml') }}"
+
+      - name: Lint
+        run: make check-ansible
+
+      - name: Cache Python, the Python packages and the Ansible collections
+        if: ${{ runner.debug != '1' && steps.restore-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/uv
+            ~/.local/share/uv/python
+            infra/ansible/.ansible/collections
+          key: "${{ github.event.repository.name }}-ansible-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('./infra/ansible/.python-version', './infra/ansible/uv.lock', './infra/ansible/requirements.yml') }}"

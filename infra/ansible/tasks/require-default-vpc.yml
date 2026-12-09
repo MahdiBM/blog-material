@@ -1,0 +1,26 @@
+---
+- name: require-default-vpc | Look up the region's default VPC
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ec2
+      - describe-vpcs
+      - --filters
+      - Name=is-default,Values=true
+      - --query
+      - Vpcs[].VpcId
+      - --output
+      - json
+      - --profile
+      - "{{ bench_aws_profile }}"
+  register: bench_default_vpcs
+  changed_when: false
+
+- name: require-default-vpc | Require a default VPC
+  ansible.builtin.assert:
+    that:
+      - bench_default_vpcs.stdout | from_json | length == 1
+    fail_msg: |-
+      No default VPC in {{ bench_region }}. To create one, run `make aws ARGS='ec2 create-default-vpc'`.
+      See https://docs.aws.amazon.com/vpc/latest/userguide/work-with-default-vpc.html
+    quiet: true

@@ -1,0 +1,25 @@
+[project]
+name = "mahdibm-materials-bench-ansible"
+version = "1.0.0"
+description = "Ansible setup for the mahdibm-materials benchmark instance"
+requires-python = ">=3.15"
+
+dependencies = [
+    "ansible-core==2.22.0",
+]
+
+[dependency-groups]
+dev = [
+    "ansible-lint==26.11.1",
+]
+
+[tool.uv]
+required-version = "==0.13.10"
+
+[tool.ansible-lint]
+skip_list = ["yaml[line-length]"]
+exclude_paths = [
+    ".git/",
+    ".ansible/",
+    "collections/",
+]
