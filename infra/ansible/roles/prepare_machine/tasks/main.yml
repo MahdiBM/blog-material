@@ -1,0 +1,161 @@
+---
+- name: Update package cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: "{{ prepare_machine_apt_lock_timeout }}"
+  tags:
+    - packages
+    - update
+
+- name: Upgrade all packages
+  ansible.builtin.apt:
+    upgrade: dist
+    autoremove: true
+    autoclean: true
+    lock_timeout: "{{ prepare_machine_apt_lock_timeout }}"
+  tags:
+    - packages
+    - update
+  register: prepare_machine_apt_upgrade_result
+  vars:
+    ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Upgrading' | bench_color('progress') }} packages…"
+  changed_when: prepare_machine_apt_upgrade_result.changed
+
+- name: Install essential packages
+  ansible.builtin.apt:
+    name: "{{ prepare_machine_packages }}"
+    state: present
+    lock_timeout: "{{ prepare_machine_apt_lock_timeout }}"
+  tags:
+    - packages
+
+- name: Disable kernel hyper-threading and mitigations
+  ansible.builtin.copy:
+    src: files/nosmt-mitigations.cfg
+    dest: /etc/default/grub.d/99-nosmt-mitigations.cfg
+    owner: root
+    group: root
+    mode: "u=rw,g=r,o=r"
+  notify: Regenerate grub config so the kernel cmdline changes take effect
+  tags:
+    - benchmark_tuning
+
+- name: Flush pending handlers so the grub config is regenerated now
+  ansible.builtin.meta: flush_handlers
+  tags:
+    - benchmark_tuning
+
+- name: Mask noisy background units that add benchmark variance
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+    masked: true
+  loop: "{{ prepare_machine_masked_units }}"
+  register: prepare_machine_mask_result
+  failed_when:
+    - prepare_machine_mask_result is failed
+    - "'Could not find the requested service' not in (prepare_machine_mask_result.msg | default(''))"
+  tags:
+    - benchmark_tuning
+
+- name: Disable ASLR and allow access to performance counters
+  ansible.posix.sysctl:
+    name: "{{ __setting.key }}"
+    value: "{{ __setting.value | string }}"
+    sysctl_file: /etc/sysctl.d/99-benchmarks.conf
+    sysctl_set: true
+    reload: false
+  loop: "{{ prepare_machine_sysctl_overwrite | dict2items }}"
+  loop_control:
+    loop_var: __setting
+  tags:
+    - benchmark_tuning
+
+- name: Apply OS hardening
+  ansible.builtin.include_role:
+    name: devsec.hardening.os_hardening
+  when: prepare_machine_harden
+  vars:
+    hidepid_option: "{{ prepare_machine_hidepid_option }}"
+    sysctl_overwrite: "{{ prepare_machine_sysctl_overwrite }}"
+  tags:
+    - hardening
+    - os_hardening
+
+- name: Apply SSH hardening
+  ansible.builtin.include_role:
+    name: devsec.hardening.ssh_hardening
+  when: prepare_machine_harden
+  vars:
+    ssh_host_key_files: "{{ prepare_machine_ssh_host_key_files }}"
+    ssh_kex: "{{ prepare_machine_ssh_kex }}"
+  tags:
+    - hardening
+    - ssh_hardening
+
+- name: Allow the benchmark user real-time priority and negative niceness
+  ansible.builtin.copy:
+    dest: /etc/security/limits.d/90-benchmarks.conf
+    content: |
+      {{ prepare_machine_benchmark_user }} - rtprio {{ prepare_machine_benchmark_rtprio }}
+      {{ prepare_machine_benchmark_user }} - nice {{ prepare_machine_benchmark_nice }}
+    owner: root
+    group: root
+    mode: "u=rw,g=r,o=r"
+  tags:
+    - benchmark_tuning
+
+- name: Read the kernel command line
+  ansible.builtin.command: cat /proc/cmdline
+  register: prepare_machine_cmdline
+  changed_when: false
+  tags: always
+
+- name: Check whether packages require a reboot
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+  register: prepare_machine_reboot_required
+  tags:
+    - benchmark_tuning
+    - reboot
+
+- name: Reboot the instance when updates or kernel parameters require it
+  ansible.builtin.reboot:
+    reboot_timeout: 1800
+  register: prepare_machine_reboot
+  when: >-
+    prepare_machine_reboot_required.stat.exists
+    or prepare_machine_kernel_parameters | difference(prepare_machine_cmdline.stdout.split()) | length > 0
+  vars:
+    ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Rebooting' | bench_color('progress') }} the instance if required…"
+  tags:
+    - benchmark_tuning
+    - reboot
+
+- name: Read the kernel command line after rebooting
+  ansible.builtin.command: cat /proc/cmdline
+  register: prepare_machine_cmdline_after_reboot
+  changed_when: false
+  when: prepare_machine_reboot.rebooted | default(false)
+  tags:
+    - benchmark_tuning
+    - reboot
+
+- name: Verify the kernel command line carries the benchmark parameters
+  ansible.builtin.assert:
+    that:
+      - prepare_machine_missing_kernel_parameters | length == 0
+    fail_msg: >-
+      Benchmark settings did not take effect. Check the GRUB configuration before benchmarking.
+      Missing from /proc/cmdline: {{ prepare_machine_missing_kernel_parameters | join(', ') }}.
+      Current settings: {{ prepare_machine_active_cmdline }}
+    quiet: true
+  vars:
+    prepare_machine_active_cmdline: "{{ prepare_machine_cmdline_after_reboot.stdout | default(prepare_machine_cmdline.stdout) }}"
+    prepare_machine_missing_kernel_parameters: >-
+      {{ prepare_machine_kernel_parameters | difference(prepare_machine_active_cmdline.split()) }}
+  tags:
+    - benchmark_tuning
+    - verify

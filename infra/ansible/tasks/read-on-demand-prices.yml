@@ -1,0 +1,30 @@
+---
+- name: read-on-demand-prices | Fetch the Linux On-Demand prices
+  ansible.builtin.command:
+    argv:
+      - aws
+      - pricing
+      - get-products
+      - --profile
+      - "{{ bench_aws_profile }}"
+      - --region
+      - "{{ bench_pricing_region }}"
+      - --service-code
+      - AmazonEC2
+      - --filters
+      - "{{ (pricing_filters + pricing_type_filter) | to_json }}"
+      - --output
+      - json
+  vars:
+    pricing_type_filter: >-
+      {{ [{'Type': 'TERM_MATCH', 'Field': 'instanceType', 'Value': pricing_instance_type}] if pricing_instance_type else [] }}
+    pricing_filters:
+      - {Type: TERM_MATCH, Field: marketoption, Value: OnDemand}
+      - {Type: TERM_MATCH, Field: regionCode, Value: "{{ bench_region }}"}
+      - {Type: TERM_MATCH, Field: operatingSystem, Value: Linux}
+      - {Type: TERM_MATCH, Field: tenancy, Value: Shared}
+      - {Type: TERM_MATCH, Field: preInstalledSw, Value: NA}
+      - {Type: TERM_MATCH, Field: capacitystatus, Value: Used}
+      - {Type: TERM_MATCH, Field: licenseModel, Value: No License required}
+  register: pricing_result
+  changed_when: false

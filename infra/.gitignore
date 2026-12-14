@@ -1,0 +1,3 @@
+.session/
+.terraform/
+**/__pycache__/

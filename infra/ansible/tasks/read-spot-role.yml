@@ -1,0 +1,27 @@
+---
+- name: read-spot-role | Check for the service-linked role for Spot Instances
+  ansible.builtin.command:
+    argv:
+      - aws
+      - iam
+      - get-role
+      - --role-name
+      - "{{ bench_spot_service_linked_role }}"
+      - --query
+      - Role.Arn
+      - --output
+      - text
+      - --profile
+      - "{{ bench_aws_profile }}"
+  register: bench_spot_role
+  changed_when: false
+  failed_when: false
+
+- name: read-spot-role | Require access to the service-linked role for Spot Instances
+  ansible.builtin.assert:
+    that:
+      - "bench_spot_role.rc == 0 or 'NoSuchEntity' in bench_spot_role.stderr"
+    fail_msg: |-
+      Could not verify access to Spot Instances. Check iam:GetRole permission for {{ bench_spot_service_linked_role }} and retry.
+      {{ bench_spot_role.stderr }}
+    quiet: true

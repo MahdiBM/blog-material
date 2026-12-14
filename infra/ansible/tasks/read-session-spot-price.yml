@@ -1,0 +1,25 @@
+---
+- name: read-session-spot-price | Fetch the instance's current Spot price
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ec2
+      - describe-spot-price-history
+      - --profile
+      - "{{ bench_aws_profile }}"
+      - --instance-types
+      - "{{ bench_session_outputs.instance_type }}"
+      - --availability-zone
+      - "{{ bench_session_outputs.availability_zone }}"
+      - --product-descriptions
+      - Linux/UNIX
+      - Linux/UNIX (Amazon VPC)
+      - --start-time
+      - "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
+      - --query
+      - "sort_by(SpotPriceHistory, &to_number(SpotPrice))[0].SpotPrice"
+      - --output
+      - text
+  register: bench_session_spot_price
+  changed_when: false
+  failed_when: false

@@ -1,0 +1,27 @@
+---
+- name: check-aws-login | Read the AWS profile
+  ansible.builtin.import_tasks: read-aws-profile.yml
+
+- name: check-aws-login | Read the saved session variables
+  ansible.builtin.set_fact:
+    bench_saved_vars: "{{ lookup('ansible.builtin.file', bench_tfvars_file, errors='ignore') | default('{}', true) | from_json }}"
+  no_log: true
+
+- name: check-aws-login | Require the session's AWS account and region
+  ansible.builtin.assert:
+    that:
+      - bench_account_id == session_account
+      - bench_region == session_region
+    fail_msg: |-
+      The session belongs to AWS account {{ session_account }} in {{ session_region }}.
+      The '{{ bench_aws_profile }}' profile uses {{ bench_account_id }} in {{ bench_region }}.
+      Restore the session's account and region in that profile, then retry.
+    quiet: true
+  vars:
+    session_account: "{{ bench_session_outputs.account_id | default(bench_saved_vars.account_id | default('unknown')) }}"
+    session_region: "{{ bench_session_outputs.region | default(bench_saved_vars.region | default('unknown')) }}"
+  when: bench_session_exists or bench_saved_vars | length > 0
+
+- name: check-aws-login | Show the AWS profile in use
+  ansible.builtin.debug:
+    msg: "Using the AWS profile '{{ bench_aws_profile | bench_color('value') }}' in region '{{ bench_region | bench_color('value') }}'"

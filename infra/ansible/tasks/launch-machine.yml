@@ -1,0 +1,25 @@
+---
+- name: launch-machine | Create the instance with Terraform
+  block:
+    - name: launch-machine | Apply the session stack
+      cloud.terraform.terraform:
+        project_path: "{{ bench_terraform_dir }}"
+        state: present
+        variables_files:
+          - "{{ bench_tfvars_file }}"
+      register: up_launch
+      failed_when: up_launch is failed or up_launch.state != 'present'
+      no_log: true
+      vars:
+        ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Creating' | bench_color('progress') }} the instance…"
+        ansible_callback_diy_runner_on_failed_msg: ""
+  rescue:
+    - name: launch-machine | Clean up the failed launch
+      ansible.builtin.include_tasks: clean-up-failed-launch.yml
+
+- name: launch-machine | Report the start of instance billing
+  ansible.builtin.debug:
+    msg: "{{ bench_billing_notice }}"
+  vars:
+    bench_billing_message: You're now being billed for it.
+  when: not ansible_check_mode

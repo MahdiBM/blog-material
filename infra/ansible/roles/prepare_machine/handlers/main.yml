@@ -1,0 +1,5 @@
+---
+- name: Regenerate grub config so the kernel cmdline changes take effect
+  ansible.builtin.command:
+    cmd: update-grub
+  changed_when: true

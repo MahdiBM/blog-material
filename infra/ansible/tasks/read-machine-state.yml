@@ -1,0 +1,57 @@
+---
+- name: read-machine-state | Require the session's outputs
+  ansible.builtin.assert:
+    that:
+      - bench_session_outputs.account_id is defined
+      - bench_session_outputs.instance_id is defined
+      - bench_session_outputs.instance_type is defined
+      - bench_session_outputs.availability_zone is defined
+      - bench_session_outputs.market is defined
+      - bench_session_outputs.hours is defined
+      - bench_session_outputs.hourly_price_usd is defined
+      - bench_session_outputs.deadline_unix is defined
+      - bench_session_outputs.deadline_calendar is defined
+      - bench_session_outputs.public_ip is defined
+    fail_msg: "The session is incomplete. The last `make up` did not finish. Run `make down`."
+    quiet: true
+
+- name: read-machine-state | Read the instance's state and the reason for it
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ec2
+      - describe-instances
+      - --profile
+      - "{{ bench_aws_profile }}"
+      - --instance-ids
+      - "{{ bench_session_outputs.instance_id }}"
+      - --query
+      - "Reservations[0].Instances[0].[State.Name, StateReason.Code, StateReason.Message]"
+      - --output
+      - json
+  register: bench_instance_query
+  changed_when: false
+  failed_when: bench_instance_query.rc != 0 and 'InvalidInstanceID.NotFound' not in bench_instance_query.stderr
+
+- name: read-machine-state | Describe the state
+  ansible.builtin.set_fact:
+    bench_instance_state: "{{ machine_state[0] }}"
+    bench_instance_description: >-
+      {{ machine_state[0] }}{{ ' — ' ~ machine_reason if machine_reason else '' }}
+  vars:
+    machine_state: >-
+      {{ (bench_instance_query.stdout | from_json if bench_instance_query.rc == 0 else none)
+         or ['not found', none, 'AWS no longer lists it in ' ~ bench_region] }}
+    machine_reasons:
+      Server.SpotInstanceTermination: AWS reclaimed the Spot Instance
+      Server.SpotInstanceShutdown: AWS stopped the Spot Instance
+      Client.InstanceInitiatedShutdown: the instance powered itself off, through its deadline timer or a shutdown inside it
+      Client.UserInitiatedShutdown: it was shut down through AWS, for example by `make down`, the deadline schedule or the console
+    machine_reason: "{{ machine_reasons.get(machine_state[1], machine_state[1:] | select | join(' — ')) }}"
+
+- name: read-machine-state | Report ongoing instance billing
+  ansible.builtin.debug:
+    msg: "{{ bench_billing_notice }}"
+  vars:
+    bench_billing_message: You're still being billed for it.
+  when: bench_instance_state == 'running'

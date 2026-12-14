@@ -1,0 +1,113 @@
+---
+- name: Set up the mahdibm-materials benchmark instance
+  hosts: benchmark
+  gather_facts: false
+
+  pre_tasks:
+    - name: Wait for the instance to accept connections
+      ansible.builtin.wait_for_connection:
+        timeout: 1800
+      vars:
+        ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Waiting' | bench_color('progress') }} for the instance to accept connections…"
+      tags: always
+
+    - name: Wait for cloud-init to finish
+      ansible.builtin.command: cloud-init status --wait --format json
+      register: setup_cloud_init
+      changed_when: false
+      failed_when: false
+      vars:
+        ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Waiting' | bench_color('progress') }} for cloud-init…"
+      tags: always
+
+    - name: Require cloud-init to finish without fatal errors
+      ansible.builtin.fail:
+        msg: |-
+          cloud-init failed (exit {{ setup_cloud_init.rc }}).
+          {{ (setup_cloud_init.stdout | from_json).errors if (setup_cloud_init.stdout | trim).startswith('{') else setup_cloud_init.stderr }}
+          Run `make down`.
+      when: setup_cloud_init.rc not in [0, 2]
+      tags: always
+
+    - name: Report recoverable cloud-init errors
+      ansible.builtin.debug:
+        msg:
+          - "WARNING: cloud-init reported recoverable errors. Setup will continue."
+          - "{{ (setup_cloud_init.stdout | from_json).recoverable_errors | to_nice_json(ensure_ascii=false) }}"
+      when: setup_cloud_init.rc == 2
+      tags: always
+
+    - name: Read the deadline timer's configuration
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - bench-deadline.timer
+          - --property=UnitFileState,ActiveState,TimersCalendar
+      register: setup_deadline_timer
+      changed_when: false
+      failed_when: false
+      tags: always
+
+    - name: Require the instance's deadline timer to be armed
+      ansible.builtin.assert:
+        that:
+          - setup_deadline_timer.rc == 0
+          - "'UnitFileState=enabled' in setup_deadline_timer.stdout_lines"
+          - "'ActiveState=active' in setup_deadline_timer.stdout_lines"
+          - "('OnCalendar=' ~ setup_deadline_calendar ~ ' UTC') in setup_deadline_timer.stdout"
+        fail_msg: The instance's own deadline timer is missing or wrong, so only AWS's schedule would stop it. Run `make down`.
+        quiet: true
+      vars:
+        setup_deadline_calendar: "{{ hostvars['localhost'].bench_session_outputs.deadline_calendar }}"
+      tags: always
+
+    - name: Gather facts
+      ansible.builtin.setup:
+      tags: always
+
+  roles:
+    - role: prepare_machine
+      become: true
+      vars:
+        prepare_machine_benchmark_user: ubuntu
+        prepare_machine_harden: "{{ bench_harden | bool }}"
+      tags:
+        - prepare_machine
+
+    - role: benchmark_tools
+      become: true
+      tags:
+        - benchmark_tools
+
+    - role: install_swift
+      vars:
+        install_swift__user: ubuntu
+      tags:
+        - install_swift
+
+  post_tasks:
+    - name: Make sure the deadline timer is armed
+      ansible.builtin.systemd_service:
+        name: bench-deadline.timer
+        state: started
+        enabled: true
+      become: true
+      tags: always
+
+    - name: Apply performance mode as the benchmark login user
+      ansible.builtin.command: /usr/bin/set-perf-mode performance
+      become: false
+      register: setup_perf_mode
+      changed_when: setup_perf_mode.stderr_lines | select('match', '^[*][*] applied:') | list | length > 0
+      tags:
+        - benchmark_tools
+        - set_perf_mode
+
+    - name: Show the performance mode results
+      ansible.builtin.debug:
+        msg: "{{ setup_perf_mode.stderr_lines }}"
+      when: setup_perf_mode.stderr_lines | default([]) | length > 0
+      tags:
+        - benchmark_tools
+        - set_perf_mode

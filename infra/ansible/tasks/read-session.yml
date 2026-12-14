@@ -1,0 +1,29 @@
+---
+- name: read-session | Check for the session's Terraform state
+  ansible.builtin.stat:
+    path: "{{ bench_terraform_dir }}/terraform.tfstate"
+  register: bench_state_file
+
+- name: read-session | List the session's Terraform resources
+  ansible.builtin.command:
+    argv:
+      - terraform
+      - "-chdir={{ bench_terraform_dir }}"
+      - state
+      - list
+  register: bench_state_resources
+  changed_when: false
+  when: bench_state_file.stat.exists
+
+- name: read-session | Read the session's Terraform outputs
+  cloud.terraform.terraform_output:
+    project_path: "{{ bench_terraform_dir }}"
+  register: bench_state_outputs
+  when: bench_state_file.stat.exists and bench_state_resources.stdout_lines | length > 0
+
+- name: read-session | Record the session
+  ansible.builtin.set_fact:
+    bench_session_exists: "{{ bench_state_outputs is not skipped }}"
+    bench_session_outputs: >-
+      {{ dict(bench_state_outputs.outputs.keys() | zip(bench_state_outputs.outputs.values() | map(attribute='value')))
+         if bench_state_outputs is not skipped else {} }}

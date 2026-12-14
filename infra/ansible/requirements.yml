@@ -1,0 +1,19 @@
+---
+collections:
+  - name: devsec.hardening
+    version: "11.0.0"
+  - name: ansible.posix
+    version: "2.2.2"
+  - name: https://github.com/ansible-collections/cloud.terraform.git
+    type: git
+    version: a488a0dc2dbd85ca43ec43f580a077255228c12a
+  - name: community.crypto
+    version: "3.6.0"
+  - name: community.general
+    version: "14.0.1"
+  - name: community.mysql
+    version: "5.0.2"
+  - name: ansible.mysql
+    version: "5.2.1"
+  - name: community.library_inventory_filtering_v1
+    version: "1.1.5"

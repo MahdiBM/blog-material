@@ -1,0 +1,70 @@
+---
+prepare_machine_packages:
+  - vim
+  - curl
+  - jq
+  - gpg
+  - rsync
+  - zstd
+  - linux-tools-aws
+  - linux-tools-common
+  - tuned-utils
+
+prepare_machine_apt_lock_timeout: 600
+
+prepare_machine_sysctl_overwrite:
+  kernel.randomize_va_space: 0
+  kernel.perf_event_paranoid: -1
+
+prepare_machine_masked_units:
+  - logrotate.timer
+  - systemd-tmpfiles-clean.timer
+  - unattended-upgrades.service
+  - apt-daily.timer
+  - apt-daily-upgrade.timer
+  - e2scrub_all.timer
+  - e2scrub_reap.service
+  - sysstat.service
+  - sysstat-collect.timer
+  - sysstat-summary.timer
+  - motd-news.timer
+  - fstrim.timer
+  - apport-autoreport.path
+  - apport-autoreport.timer
+  - dpkg-db-backup.timer
+  - man-db.timer
+  - snapd.snap-repair.timer
+  - ua-timer.timer
+  - update-notifier-download.timer
+  - update-notifier-motd.timer
+  - atd.service
+  - multipathd.service
+  - multipathd.socket
+  - snapd.autoimport.service
+  - snapd.service
+  - snapd.socket
+  - tuned.service
+  - uuidd.service
+  - uuidd.socket
+
+prepare_machine_harden: false
+prepare_machine_hidepid_option: "0"
+
+prepare_machine_ssh_host_key_files:
+  - /etc/ssh/ssh_host_ed25519_key
+
+prepare_machine_ssh_kex:
+  - mlkem768x25519-sha256
+  - sntrup761x25519-sha512
+  - sntrup761x25519-sha512@openssh.com
+  - ecdh-sha2-nistp384
+  - ecdh-sha2-nistp521
+
+prepare_machine_benchmark_user: "{{ undef() }}"
+prepare_machine_benchmark_rtprio: 80
+prepare_machine_benchmark_nice: -20
+
+prepare_machine_kernel_parameters:
+  - nosmt
+  - mitigations=off
+  - transparent_hugepage=never

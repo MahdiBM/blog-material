@@ -1,0 +1,37 @@
+---
+- name: plan-session-update | Save the proposed Terraform changes
+  cloud.terraform.terraform:
+    project_path: "{{ bench_terraform_dir }}"
+    state: present
+    variables_files:
+      - "{{ plan_tfvars_file }}"
+    plan_file: "{{ plan_file_path }}"
+  check_mode: true
+  register: plan_result
+  failed_when: plan_result is failed or plan_result.state != 'present'
+  no_log: true
+  vars:
+    ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Checking' | bench_color('progress') }} the proposed {{ plan_description }}…"
+    ansible_callback_diy_runner_on_failed_msg: ""
+
+- name: plan-session-update | Read the saved plan
+  ansible.builtin.command:
+    argv:
+      - terraform
+      - "-chdir={{ bench_terraform_dir }}"
+      - show
+      - -json
+      - "{{ plan_file_path }}"
+  register: plan_details
+  changed_when: false
+  no_log: true
+  vars:
+    ansible_callback_diy_runner_on_failed_msg: ""
+
+- name: plan-session-update | Identify changes to managed resources
+  ansible.builtin.set_fact:
+    bench_plan_changes: >-
+      {{ (plan_details.stdout | from_json).resource_changes
+         | selectattr('mode', 'equalto', 'managed')
+         | rejectattr('change.actions', 'equalto', ['no-op']) | list }}
+  no_log: true
