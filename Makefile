@@ -146,6 +146,7 @@ check-terraform: plugin-cache
 	TF_DATA_DIR=$(session_check_data_directory) $(tflint) --no-color --chdir=$(terraform_directory) --config=$(tflint_config) $(ARGS)
 	TF_DATA_DIR=$(bootstrap_check_data_directory) $(terraform) -chdir=$(bootstrap_directory) init -backend=false -input=false -lockfile=readonly
 	TF_DATA_DIR=$(bootstrap_check_data_directory) $(terraform) -chdir=$(bootstrap_directory) validate -no-color
+	TF_DATA_DIR=$(bootstrap_check_data_directory) $(terraform) -chdir=$(bootstrap_directory) test -no-color
 	@set -e; \
 	graph=$$(TF_WORKSPACE=check-bootstrap-graph TF_DATA_DIR=$(bootstrap_check_data_directory) $(terraform) -chdir=$(bootstrap_directory) graph); \
 	last=$$(awk -F '"' ' \

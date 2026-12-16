@@ -103,5 +103,17 @@ resource "aws_budgets_budget" "monthly" {
     subscriber_email_addresses = [var.alerts_email]
   }
 
+  dynamic "notification" {
+    for_each = setsubtract(var.additional_budget_alerts_usd, [var.monthly_budget_usd])
+
+    content {
+      comparison_operator        = "GREATER_THAN"
+      threshold                  = notification.value
+      threshold_type             = "ABSOLUTE_VALUE"
+      notification_type          = "ACTUAL"
+      subscriber_email_addresses = [var.alerts_email]
+    }
+  }
+
   depends_on = [aws_ce_cost_allocation_tag.bench]
 }
