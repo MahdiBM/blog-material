@@ -72,6 +72,7 @@
           {% if request.LastUpdated is defined and request.LastUpdated != request.Created %} · updated {{ stamp(request.LastUpdated) }}{% endif %}
           {%- endmacro %}
           {{ ('CURRENT EC2 vCPU QUOTAS · ' ~ bench_region) | bench_heading }}
+          These quotas don't cover the few non-Standard groups such as X and U.
           `make list-machines` shows vCPUs per instance. Each limit includes the vCPUs already in use for that market.
           {% for market in bench_markets %}
           {% set limit = bench_vcpu_quotas[market] %}
@@ -114,9 +115,9 @@
               {% elif bench_vcpu_quotas.spot is none %}
               Service-linked role ready. {{ 'Quota unknown.' | bench_color('warning') }} Check the Standard Spot Instance quota in AWS Service Quotas.
               {% elif bench_vcpu_quotas.spot == 0 %}
-              {{ 'Spot Instance quota is zero.' | bench_color('error') }} The role is ready. Follow the instructions below for Spot Instances before launching.
+              {{ 'Standard Spot Instance quota is zero.' | bench_color('error') }} The role is ready. See below for quota increases.
               {% else %}
-              {{ 'Spot Instances are enabled for this setup.' | bench_color('success') }} No action needed if the instance fits the quota.
+              {{ 'Standard Spot Instances are enabled for this setup.' | bench_color('success') }} No action needed if the instance fits the quota.
               {% endif %}
       always:
         - name: Suggest increases for both Standard quotas

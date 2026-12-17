@@ -1,4 +1,5 @@
 import json
+import re
 import shlex
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -10,9 +11,13 @@ from infra.ansible.playbooks.filter_plugins import terminal
 
 
 class SessionOptionsTests(unittest.TestCase):
-    def assert_rejected(self, target, arguments):
+    def assert_rejected(self, target, arguments, *, isatty=False):
         output = StringIO()
-        with redirect_stderr(output), self.assertRaises(SystemExit) as raised:
+        with (
+            patch.object(output, "isatty", return_value=isatty),
+            redirect_stderr(output),
+            self.assertRaises(SystemExit) as raised,
+        ):
             options.parse_options(target, arguments)
         self.assertEqual(raised.exception.code, 2)
         return output.getvalue()
@@ -92,6 +97,25 @@ class SessionOptionsTests(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 self.assert_rejected("down", arguments)
         self.assert_rejected("status", ["--all-sessions"])
+
+    @patch.dict("os.environ", {"TERM": "xterm-256color", "NO_COLOR": "", "PYTHON_COLORS": ""})
+    def test_up_errors_distinguish_usage_from_the_diagnostic(self):
+        for arguments, reason in (
+            ([], "pass --name NAME."),
+            (["--market", "invalid"], "argument -m/--market: invalid choice"),
+        ):
+            with self.subTest(arguments=arguments):
+                plain = self.assert_rejected("up", arguments)
+                self.assertNotIn("\033", plain)
+                colored = self.assert_rejected("up", arguments, isatty=True)
+                self.assertIn("\033[1;36musage: make up", colored)
+                self.assertIn(f"make up: \033[1;31merror: {reason}", colored)
+                if not arguments:
+                    self.assertIn("\033[1;36m`make status`\033[1;31m", colored)
+                self.assertEqual(re.sub(r"\033\[[0-9;]+m", "", colored), plain)
+                for setting in ({"NO_COLOR": "1"}, {"TERM": "dumb"}, {"PYTHON_COLORS": "0"}):
+                    with patch.dict("os.environ", setting):
+                        self.assertEqual(self.assert_rejected("up", arguments, isatty=True), plain)
 
     def test_rejects_the_previous_name_flag(self):
         self.assert_rejected("ssh", ["--session-name=bench"])

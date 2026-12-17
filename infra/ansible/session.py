@@ -1,7 +1,6 @@
 import fcntl
 import json
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -10,9 +9,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 if __package__:
-    from .options import parse_options, resume_arguments, valid_session_name
+    from .options import parse_options, resume_arguments, stderr_text, valid_session_name
 else:
-    from options import parse_options, resume_arguments, valid_session_name
+    from options import parse_options, resume_arguments, stderr_text, valid_session_name
 
 
 INFRA = Path(__file__).resolve().parent.parent
@@ -29,12 +28,8 @@ class SessionError(Exception):
 
 
 def report(message, *, warning=False):
-    prefix = "Warning:" if warning else "✗"
-    if sys.stderr.isatty() and os.environ.get("TERM", "dumb") != "dumb" and not os.environ.get("NO_COLOR"):
-        color = "33" if warning else "31"
-        prefix = f"\033[1;{color}m{prefix}\033[0m"
-        message = re.sub(r"`[^`\n]+`", "\033[1;36m" + r"\g<0>" + "\033[0m", message)
-    print(f"{prefix} {message}", file=sys.stderr)
+    prefix = stderr_text("Warning:", "yellow") if warning else stderr_text("✗", "red")
+    print(f"{prefix} {stderr_text(message)}", file=sys.stderr)
 
 
 def directory(name):
@@ -167,7 +162,7 @@ def bootstrap_issue():
         )
     except (KeyError, ValueError, TypeError, AttributeError, OSError):
         return f"Cannot verify the bootstrap version. Check the Terraform state at {state}."
-    return "Bootstrap is incomplete or outdated. Run `make bootstrap` before `make up` or `make extend`."
+    return "Bootstrap is incomplete or outdated. Run `make bootstrap` first."
 
 
 def check_bootstrap(target):

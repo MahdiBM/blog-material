@@ -384,7 +384,11 @@ class PreflightTests(unittest.TestCase):
 
     def test_quota_suggestions_use_open_requests_for_each_market(self):
         self.responses.update({
-            "describe-instances": [{"state": "running", "type": "c8g.large", "market": "spot", "cores": 2, "threads": 1}],
+            "describe-instances": [
+                {"state": "running", "type": "c8g.large", "market": "spot", "cores": 2, "threads": 1},
+                {"state": "pending", "type": "x2idn.32xlarge", "market": "spot", "cores": 64, "threads": 2},
+                {"state": "running", "type": "u7i-6tb.112xlarge", "market": None, "cores": 224, "threads": 2},
+            ],
             "get-service-quota": "0",
             "get-role": "role",
             "list-requested-service-quota-change-history-by-quota": {
@@ -398,11 +402,12 @@ class PreflightTests(unittest.TestCase):
             },
         })
         output = self.run_playbook("playbooks/check-quota.yml", succeeds=True)
+        self.assertIn("These quotas don't cover the few non-Standard groups such as X and U.", output)
         self.assertIn("Spot Instances: 0 vCPUs", output)
         self.assertIn("On-Demand Instances: 0 vCPUs", output)
         self.assertIn("This project uses 2 vCPUs", output)
         self.assertIn("This project uses 0 vCPUs", output)
-        self.assertIn("Spot Instance quota is zero", output)
+        self.assertIn("Standard Spot Instance quota is zero", output)
         self.assertIn("request for 96 vCPUs. After approval, request 192", output)
         self.assertIn("request for 192 vCPUs. After approval, request 384", output)
         self.assertIn("--quota-code L-34B43A08 --desired-value 192 ", output)
@@ -426,6 +431,7 @@ class PreflightTests(unittest.TestCase):
             {"error": "An error occurred (ResourceNotFound) when calling the ListTagsForResource operation"},
             succeeds=True, role={"error": "NoSuchEntity"},
         )
+        self.assertIn("These quotas don't cover the few non-Standard groups such as X and U.", output)
         self.assertIn(
             "make aws ARGS='sns create-topic --name mahdibm-materials-alerts --tags "
             "Key=Project,Value=mahdibm-materials Key=ManagedBy,Value=terraform "

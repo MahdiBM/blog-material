@@ -23,6 +23,8 @@ in that region over the last 30 days. A dash means no data.
   ${cyan}-c, --min-cpu N${reset}          Minimum number of vCPUs, inclusive
   ${cyan}-C, --max-cpu N${reset}          Maximum number of vCPUs, inclusive
   ${cyan}-f, --family PREFIXES${reset}    Comma-separated family prefixes, e.g. c,m or c7g,m8g
+                           Linux series: a, c, d, dl, f, g, gr, h, hpc, i, im,
+                                         inf, is, m, p, r, t, trn, u, vt, x, z
   ${cyan}-a, --arch ARCH${reset}          arm64 or x86_64
   ${cyan}-b, --bare-metal${reset}         Only bare-metal instances
   ${cyan}-p, --pmu${reset}                Only instances with full CPU performance counters

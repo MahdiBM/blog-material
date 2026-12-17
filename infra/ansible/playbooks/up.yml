@@ -8,6 +8,7 @@
     interactive: "{{ undef() }}"
     up_resume: "{{ bench_options.type is not defined }}"
     up_instance_type: "{{ bench_options.type | default('') }}"
+    up_standard_instance: "{{ up_instance_type is match(bench_standard_instance_pattern) }}"
     up_hours: "{{ bench_options.hours | default(bench_default_hours) | string }}"
     up_market: "{{ bench_options.market | default(bench_default_market) }}"
     up_zone: "{{ bench_options.zone | default('') }}"
@@ -232,8 +233,13 @@
               vars:
                 up_eligible_zones: "{{ bench_offer_zones.get(up_instance_type, []) }}"
 
+        - name: Explain when EC2 checks the separate vCPU quota
+          ansible.builtin.debug:
+            msg: "{{ up_instance_type }} has a separate {{ up_market | title }} quota. EC2 will check it at launch."
+          when: not up_standard_instance
+
         - name: Check the Standard vCPU quota before launch
-          when: up_instance_type is match(bench_standard_instance_pattern)
+          when: up_standard_instance
           vars:
             quota_market: "{{ up_market }}"
             bench_vcpu_quota: "{{ bench_vcpu_quotas[up_market] }}"
@@ -263,7 +269,8 @@
                   `make check-quota` shows pending requests and the next suggested increase.
                   If you request an increase, --desired-value must cover this instance and any vCPUs already in use.
                   {% if bench_vcpu_quota > used_vcpus %}
-                  For a smaller instance, run `make list-machines ARGS='--max-cpu {{ bench_vcpu_quota - used_vcpus }}'`.
+                  To find smaller instances in the same family, run
+                    `make list-machines ARGS='--family {{ up_instance_type.split('.')[0] }} --max-cpu {{ bench_vcpu_quota - used_vcpus }}'`
                   {% endif %}
                 quiet: true
               vars:

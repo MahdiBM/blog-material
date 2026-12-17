@@ -108,3 +108,36 @@ class SpotOfferTests(unittest.TestCase):
         self.assertIn("Cheapest Spot Instance with full CPU counters ($0.2500/h)", table)
         self.assertIn("make up ARGS='--name instance-m8g --type m8g.metal --hours 1 --market spot'", table)
         self.assertRegex(table, r"c8g\.metal\s+arm64\s+-\s+-\s+full")
+
+    @patch.object(machines, "full_counter_sizes", return_value=set())
+    @patch.object(machines, "spot_interruptions", return_value={"x2idn.32xlarge": "5-10%", "u-6tb1.56xlarge": "<5%"})
+    def test_list_filters_x_and_high_memory_u_with_their_own_prices(self, _interruptions, _sizes):
+        instances = (
+            ("x2idn.32xlarge", 128, 2048, True, "26"),
+            ("u-6tb1.56xlarge", 224, 6144, False, "57"),
+            ("c8i.large", 2, 4, True, "0.1"),
+        )
+        specs = json.dumps([
+            {"type": name, "architectures": ["x86_64"], "metal": False, "spot": spot, "vcpus": vcpus, "memory": ram * 1024}
+            for name, vcpus, ram, spot, _ in instances
+        ])
+        zones = {name: ["az-a"] for name, *_ in instances}
+        prices = json.dumps([
+            {"type": "x2idn.32xlarge", "zone": "az-a", "price": "6"},
+            {"type": "u-6tb1.56xlarge", "zone": "az-a", "price": "1"},
+        ])
+        pricing = json.dumps({"PriceList": [
+            json.dumps({
+                "product": {"attributes": {"instanceType": name, "physicalProcessor": "Intel Xeon"}},
+                "terms": {"OnDemand": {"term": {"priceDimensions": {"hour": {"pricePerUnit": {"USD": price}}}}}},
+            })
+            for name, _, _, _, price in instances
+        ]})
+        options = dict.fromkeys(("min_gen", "max_gen", "min_cpu", "max_cpu", "arch", "pmu"), "")
+        options.update(family="x,u", bare_metal=False, palette={}, table_heading=terminal.bench_heading("INSTANCE TYPES"))
+
+        table = machines.benchmark_machines(specs, zones, prices, pricing, "eu-central-1", options)
+
+        self.assertRegex(table, r"(?m)^x2idn\.32xlarge\s+x86_64\s+\$6\.0000\s+5-10%\s+-\s+Intel Xeon\s+128\s+2048\s+\$26\.0000$")
+        self.assertRegex(table, r"(?m)^u-6tb1\.56xlarge\s+x86_64\s+-\s+-\s+-\s+Intel Xeon\s+224\s+6144\s+\$57\.0000$")
+        self.assertNotIn("c8i.large", table)

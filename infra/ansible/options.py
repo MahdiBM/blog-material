@@ -1,11 +1,33 @@
 import argparse
 import ipaddress
+import os
 import re
+import sys
 from itertools import islice
 
 
 SSH_FLAGS = "46AaCfGgKkMNqsTtVvXxYyZ"
 SSH_OPTIONS_WITH_VALUES = "BbcDEeFIiJLlmOoPpQRSwW"
+STDERR_COLORS = {"red": "\033[1;31m", "yellow": "\033[1;33m", "cyan": "\033[1;36m"}
+
+
+def stderr_text(text, color=None):
+    if not sys.stderr.isatty() or os.environ.get("TERM", "dumb") == "dumb":
+        return text
+    if os.environ.get("NO_COLOR") or os.environ.get("PYTHON_COLORS") == "0":
+        return text
+    style = STDERR_COLORS[color] if color else ""
+    reset = "\033[0m"
+    text = re.sub(r"`[^`\n]+`", STDERR_COLORS["cyan"] + r"\g<0>" + (style or reset), text)
+    return f"{style}{text}{reset}" if style else text
+
+
+class ArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.color = False
+        usage, _, guidance = self.format_usage().partition("\n")
+        diagnostic = stderr_text(f"error: {message}", "red")
+        self.exit(2, f"{stderr_text(usage, 'cyan')}\n{stderr_text(guidance)}{self.prog}: {diagnostic}\n")
 
 
 class StoreOnce(argparse.Action):
@@ -89,7 +111,7 @@ def split_ssh_options(parser, arguments):
 
 
 def parse_options(target, arguments):
-    parser = argparse.ArgumentParser(
+    parser = ArgumentParser(
         prog=f"make {target}",
         description="Create a session with --type or resume an existing session without it." if target == "up" else None,
         allow_abbrev=False,

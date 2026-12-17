@@ -39,8 +39,8 @@ help:
 		'make install' 'install the pinned tools with mise' \
 		'make aws ARGS="..."' 'run the AWS CLI through mise with the $(aws_profile) profile' \
 		"make aws ARGS='login'" 'sign in to AWS with the $(aws_profile) profile' \
-		'make prepare-for-bootstrap' 'print AWS commands for quotas, access to Spot Instances and cost tags' \
-		'make check-quota' 'show vCPU quotas, request history and access to Spot Instances' \
+		'make prepare-for-bootstrap' 'print AWS commands for Standard quotas, access to Spot Instances and cost tags' \
+		'make check-quota' 'show Standard vCPU quotas, request history and access to Spot Instances' \
 		'make list-machines' 'compare EC2 instance types and prices (see `make list-machines ARGS=--help`)' \
 		'make bootstrap' 'alerts and budget, once per account (infra/README.md)' \
 		'make unbootstrap' 'remove the once-per-account setup after removing all sessions' \
