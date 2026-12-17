@@ -78,7 +78,6 @@
     owner: root
     group: root
     mode: "u=rw,g=r,o=r"
-  notify: Reload systemd
   tags:
     - cpu_reservation
 

@@ -242,7 +242,7 @@
               ansible.builtin.import_tasks: ../tasks/read-vcpu-quota.yml
 
             - name: Count the project's existing instances toward the quota
-              ansible.builtin.import_tasks: ../tasks/read-project-instances.yml
+              ansible.builtin.import_tasks: ../tasks/read-project-usage.yml
 
             - name: Leave the quota check to EC2 if the limit is unavailable
               ansible.builtin.debug:
@@ -331,47 +331,25 @@
                   To launch an On-Demand Instance, run `{{ 'up' | bench_command(market='on-demand') }}`.
                 quiet: true
 
-            - name: Record the time of the Spot price lookup
-              ansible.builtin.set_fact:
-                up_spot_time: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
-
             - name: Fetch the current Spot prices
-              ansible.builtin.command:
-                argv:
-                  - aws
-                  - ec2
-                  - describe-spot-price-history
-                  - --profile
-                  - "{{ bench_aws_profile }}"
-                  - --instance-types
-                  - "{{ up_instance_type }}"
-                  - --product-descriptions
-                  - Linux/UNIX
-                  - Linux/UNIX (Amazon VPC)
-                  - --start-time
-                  - "{{ up_spot_time }}"
-                  - --query
-                  - "SpotPriceHistory[].{type: InstanceType, zone: AvailabilityZone, price: SpotPrice}"
-                  - --output
-                  - json
-              register: up_spot_prices
-              changed_when: false
-              failed_when: false
+              ansible.builtin.import_tasks: ../tasks/read-spot-prices.yml
+              vars:
+                spot_price_types: ["{{ up_instance_type }}"]
 
             - name: Keep the lowest Spot price in each zone
               ansible.builtin.set_fact:
-                up_spot_offers: "{{ (bench_offer_zones | bench_spot_offers(up_spot_prices.stdout)).get(up_instance_type, []) }}"
-              when: up_spot_prices.rc == 0
+                up_spot_offers: "{{ (bench_offer_zones | bench_spot_offers(bench_spot_prices.stdout)).get(up_instance_type, []) }}"
+              when: bench_spot_prices.rc == 0
 
             - name: Require a Spot price
               ansible.builtin.assert:
                 that:
-                  - up_spot_prices.rc == 0
+                  - bench_spot_prices.rc == 0
                   - up_spot_offers | length > 0
                 fail_msg: |-
-                  {% if up_spot_prices.rc != 0 %}
+                  {% if bench_spot_prices.rc != 0 %}
                   Could not load Spot prices. Check the AWS error below and retry `{{ 'up' | bench_command }}`.
-                  {{ up_spot_prices.stderr | trim }}
+                  {{ bench_spot_prices.stderr | trim }}
                   {% else %}
                   No usable Spot price for '{{ up_instance_type }}' in '{{ up_zone or bench_region }}' right now.
                   {% endif %}

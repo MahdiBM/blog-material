@@ -161,6 +161,9 @@ class SessionOverviewTests(unittest.TestCase):
         self.assertLess(output.index("stopped-bench"), output.index("── COMBINED HOURLY INSTANCE COST"))
         self.assertIn("Estimated $0.2600 · Maximum $0.3000", output)
         self.assertEqual(self.operations().count("ec2 describe-spot-price-history"), 1)
+        prices = json.loads(self.requests.read_text().splitlines()[-1])
+        self.assertEqual(prices[prices.index("--region") + 1], "us-east-2")
+        self.assertEqual(prices[prices.index("--instance-types") + 1:prices.index("--product-descriptions")], ["c9gd.medium"])
 
     def test_missing_spot_prices_leave_the_maximum_available(self):
         self.responses["ec2 describe-spot-price-history"] = []

@@ -40,29 +40,12 @@
       when: setup_cloud_init.rc == 2
       tags: always
 
-    - name: Read the deadline timer's configuration
-      ansible.builtin.command:
-        argv:
-          - systemctl
-          - show
-          - bench-deadline.timer
-          - --property=UnitFileState,ActiveState,TimersCalendar
-      register: setup_deadline_timer
-      changed_when: false
-      failed_when: false
-      tags: always
-
     - name: Require the instance's deadline timer to be armed
-      ansible.builtin.assert:
-        that:
-          - setup_deadline_timer.rc == 0
-          - "'UnitFileState=enabled' in setup_deadline_timer.stdout_lines"
-          - "'ActiveState=active' in setup_deadline_timer.stdout_lines"
-          - "('OnCalendar=' ~ setup_deadline_calendar ~ ' UTC') in setup_deadline_timer.stdout"
-        fail_msg: The instance's own deadline timer is missing or wrong, so only AWS's schedule would stop it. Run `{{ 'down' | bench_command }}`.
-        quiet: true
+      ansible.builtin.import_tasks: ../tasks/check-deadline-timer.yml
       vars:
-        setup_deadline_calendar: "{{ hostvars['localhost'].bench_session_outputs.deadline_calendar }}"
+        deadline_calendar: "{{ hostvars['localhost'].bench_session_outputs.deadline_calendar }}"
+        deadline_timer_error: >-
+          The instance's own deadline timer is missing or wrong, so only AWS's schedule would stop it. Run `{{ 'down' | bench_command }}`.
       tags: always
 
     - name: Gather facts

@@ -384,6 +384,7 @@ class PreflightTests(unittest.TestCase):
 
     def test_quota_suggestions_use_open_requests_for_each_market(self):
         self.responses.update({
+            "describe-instances": [{"state": "running", "type": "c8g.large", "market": "spot", "cores": 2, "threads": 1}],
             "get-service-quota": "0",
             "get-role": "role",
             "list-requested-service-quota-change-history-by-quota": {
@@ -399,6 +400,8 @@ class PreflightTests(unittest.TestCase):
         output = self.run_playbook("playbooks/check-quota.yml", succeeds=True)
         self.assertIn("Spot Instances: 0 vCPUs", output)
         self.assertIn("On-Demand Instances: 0 vCPUs", output)
+        self.assertIn("This project uses 2 vCPUs", output)
+        self.assertIn("This project uses 0 vCPUs", output)
         self.assertIn("Spot Instance quota is zero", output)
         self.assertIn("request for 96 vCPUs. After approval, request 192", output)
         self.assertIn("request for 192 vCPUs. After approval, request 384", output)

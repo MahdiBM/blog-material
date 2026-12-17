@@ -53,8 +53,6 @@ def bench_extension_allowed(changes, name):
     for resource in changes:
         address = resource["address"]
         change = resource["change"]
-        if change["actions"] == ["delete"] and name == "default" and address == "aws_scheduler_schedule.reminder[0]":
-            continue
         if change["actions"] != ["update"]:
             return False
         if address in ("time_offset.deadline", "aws_scheduler_schedule.terminate", "aws_scheduler_schedule.warning"):

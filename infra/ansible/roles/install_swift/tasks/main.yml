@@ -159,36 +159,47 @@
 - name: Record the installed Swift toolchains
   ansible.builtin.set_fact:
     install_swift__installed: "{{ (install_swift__list.stdout | from_json).toolchains }}"
+    install_swift__resolved: {}
 
-- name: Select the newest installed toolchain per requested selector
+- name: Resolve the requested Swift toolchain selectors
   ansible.builtin.set_fact:
-    install_swift__keep: >-
-      {{
-        install_swift__keep | default([])
-        + ([(install_swift__matches | sort(attribute=install_swift__sort_attr) | last).version.name]
-           if install_swift__matches | length > 0 else [])
-      }}
+    install_swift__resolved: >-
+      {{ install_swift__resolved
+         | combine({__item: (install_swift__matches | sort(attribute=install_swift__sort_attr) | last).version.name}) }}
   vars:
-    install_swift__branch: "{{ __item | regex_replace('-snapshot$', '') }}"
-    install_swift__sort_attr: "{{ 'version.date' if __item is match('.*-snapshot$') else 'version.patch' }}"
+    install_swift__snapshot: "{{ __item is search('-snapshot(-|$)') }}"
+    install_swift__sort_attr: "{{ 'version.date' if install_swift__snapshot else 'version.patch' }}"
+    install_swift__selector: >-
+      {{ __item | replace('-snapshot', '.x-snapshot')
+         if __item is match('^[0-9]+[.][0-9]+-snapshot') and __item.split('-')[0] is version('6.4', '>=')
+         else __item }}
     install_swift__matches: >-
       {{
         install_swift__installed
-        | selectattr('version.type', 'equalto', 'snapshot' if __item is match('.*-snapshot$') else 'stable')
-        | selectattr('version.branch' if __item is match('.*-snapshot$') else 'version.name',
-                     'match',
-                     ('^' ~ install_swift__branch ~ '$') if __item is match('.*-snapshot$')
-                     else ('^' ~ __item ~ '([.]|$)'))
+        | selectattr('version.type', 'equalto', 'snapshot' if install_swift__snapshot else 'stable')
+        | selectattr('version.name', 'match', '^' ~ (install_swift__selector | regex_escape) ~ '([.-]|$)')
         | list
       }}
-  loop: "{{ install_swift__toolchains }}"
+  loop: "{{ install_swift__toolchains | unique }}"
   loop_control:
     loop_var: __item
+  when: install_swift__matches | length > 0
 
-- name: Resolve the concrete global default toolchain
+- name: Require all requested toolchains before removing older versions
+  ansible.builtin.assert:
+    that:
+      - install_swift__missing | length == 0
+    fail_msg: >-
+      Swiftly did not list a matching toolchain for {{ install_swift__missing | join(', ') }}.
+      Check `swiftly list` on the instance before retrying `{{ 'up' | bench_command }}`.
+    quiet: true
+  vars:
+    install_swift__missing: "{{ install_swift__toolchains | difference(install_swift__resolved.keys() | list) }}"
+
+- name: Record the toolchains to keep and the global default
   ansible.builtin.set_fact:
-    install_swift__default_name: >-
-      {{ (install_swift__matches | sort(attribute=install_swift__sort_attr) | last).version.name }}
+    install_swift__keep: "{{ install_swift__resolved.values() | unique }}"
+    install_swift__default_name: "{{ install_swift__resolved[install_swift__default_toolchain] }}"
     install_swift__repaired_current_default: false
     install_swift__current_default: >-
       {{
@@ -196,27 +207,10 @@
         | selectattr('isDefault', 'equalto', true)
         | map(attribute='version.name') | list | first | default('', true)
       }}
-  vars:
-    install_swift__branch: "{{ install_swift__default_toolchain | regex_replace('-snapshot$', '') }}"
-    install_swift__sort_attr: >-
-      {{ 'version.date' if install_swift__default_toolchain is match('.*-snapshot$') else 'version.patch' }}
-    install_swift__matches: >-
-      {{
-        install_swift__installed
-        | selectattr('version.type', 'equalto',
-                     'snapshot' if install_swift__default_toolchain is match('.*-snapshot$') else 'stable')
-        | selectattr('version.branch' if install_swift__default_toolchain is match('.*-snapshot$')
-                     else 'version.name',
-                     'match',
-                     ('^' ~ install_swift__branch ~ '$')
-                     if install_swift__default_toolchain is match('.*-snapshot$')
-                     else ('^' ~ install_swift__default_toolchain ~ '([.]|$)'))
-        | list
-      }}
 
 - name: Verify the requested Swift toolchains
   ansible.builtin.include_tasks: verify-toolchain.yml
-  loop: "{{ install_swift__keep | unique }}"
+  loop: "{{ install_swift__keep }}"
   loop_control:
     loop_var: install_swift__verify_toolchain
 
@@ -232,11 +226,7 @@
 - name: Uninstall Swift toolchains outside the requested set
   ansible.builtin.command: "{{ install_swift__swiftly_bin_dir }}/swiftly uninstall --assume-yes {{ __item }}"
   environment: "{{ install_swift__env }}"
-  loop: >-
-    {{
-      install_swift__installed | map(attribute='version.name') | list
-      | difference(install_swift__keep | default([]))
-    }}
+  loop: "{{ install_swift__installed | map(attribute='version.name') | list | difference(install_swift__keep) }}"
   loop_control:
     loop_var: __item
   changed_when: true

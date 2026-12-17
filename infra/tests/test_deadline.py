@@ -35,11 +35,11 @@ class ExtensionPlanTests(unittest.TestCase):
     def test_extensions_keep_the_deadline_allowlist(self):
         plan = [{"address": "aws_scheduler_schedule.terminate", "change": {"actions": ["update"]}}]
         self.assertTrue(bench_extension_allowed(plan, "arm"))
-        plan.append({"address": "aws_scheduler_schedule.reminder[0]", "change": {"actions": ["delete"]}})
-        self.assertTrue(bench_extension_allowed(plan, "default"))
-        self.assertFalse(bench_extension_allowed(plan, "arm"))
-        plan.append({"address": "aws_instance.bench", "change": {"actions": ["delete"]}})
-        self.assertFalse(bench_extension_allowed(plan, "default"))
+        for address in ("aws_scheduler_schedule.reminder[0]", "aws_instance.bench"):
+            with self.subTest(address=address):
+                deletion = {"address": address, "change": {"actions": ["delete"]}}
+                self.assertFalse(bench_extension_allowed([*plan, deletion], "default"))
+                self.assertFalse(bench_extension_allowed([*plan, deletion], "arm"))
 
 
 class TerminationScheduleTests(unittest.TestCase):

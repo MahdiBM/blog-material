@@ -101,7 +101,7 @@ def bench_command(target, **changes):
         options = json.loads(original_arguments) if original_arguments is not None else shlex.split(parameters.get("ARGS", ""))
         end = options.index("--") if "--" in options else len(options)
         project_args, passthrough = options[:end], options[end:]
-        if session_name and not any(option_position(project_args, key) for key in ("name", "session_name")):
+        if session_name and option_position(project_args, "name") is None:
             changes = {"name": session_name, **changes}
         if changes:
             if target == "down" and "name" in changes and "--all-sessions" in project_args:

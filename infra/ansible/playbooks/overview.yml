@@ -32,16 +32,9 @@
           ansible.builtin.import_tasks: ../tasks/read-project-instances.yml
 
         - name: Read current Spot prices for the saved instance types
-          ansible.builtin.command:
-            argv: >-
-              {{ ['aws', 'ec2', 'describe-spot-price-history', '--profile', bench_aws_profile, '--region', bench_region,
-                  '--instance-types'] + overview_spot_types +
-                 ['--product-descriptions', 'Linux/UNIX', 'Linux/UNIX (Amazon VPC)',
-                  '--start-time', now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ'),
-                  '--query', 'SpotPriceHistory[].{type: InstanceType, zone: AvailabilityZone, price: SpotPrice}', '--output', 'json'] }}
-          register: overview_prices
-          changed_when: false
-          failed_when: false
+          ansible.builtin.import_tasks: ../tasks/read-spot-prices.yml
+          vars:
+            spot_price_types: "{{ overview_spot_types }}"
           when: overview_spot_types | length > 0
 
     - name: Show all sessions and their combined hourly costs
@@ -49,6 +42,6 @@
         msg: >-
           {{ bench_known_sessions | bench_session_table(
              bench_project_instances.stdout | from_json if bench_project_instances.rc | default(1) == 0 else none,
-             overview_prices.stdout if overview_prices.rc | default(1) == 0 else '[]',
+             bench_spot_prices.stdout if bench_spot_prices.rc | default(1) == 0 else '[]',
              now().timestamp() | int, none | bench_palette,
              cost_heading='COMBINED HOURLY INSTANCE COST' | bench_heading) }}

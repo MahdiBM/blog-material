@@ -13,7 +13,7 @@
           ansible.builtin.import_tasks: ../tasks/read-aws-profile.yml
 
         - name: Count the project's pending and running instances
-          ansible.builtin.import_tasks: ../tasks/read-project-instances.yml
+          ansible.builtin.import_tasks: ../tasks/read-project-usage.yml
 
         - name: Read the Standard quotas for Spot Instances and On-Demand Instances
           ansible.builtin.include_tasks: ../tasks/read-vcpu-quota.yml

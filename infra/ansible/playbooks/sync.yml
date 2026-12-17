@@ -298,7 +298,6 @@
           - --from0
           - "--files-from={{ sync_file_list | quote }}"
           - --no-recursive
-      register: sync_transfer
 
     - name: Remember the synced files
       ansible.builtin.copy:

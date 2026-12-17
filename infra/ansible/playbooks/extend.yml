@@ -301,28 +301,14 @@
         daemon_reload: true
       become: true
 
-    - name: Read the deadline timer's schedule
-      ansible.builtin.command:
-        argv:
-          - systemctl
-          - show
-          - bench-deadline.timer
-          - --property=UnitFileState,ActiveState,TimersCalendar
-      register: extend_timer_calendar
-      changed_when: false
-      become: true
-
     - name: Require the new deadline on the instance
-      ansible.builtin.assert:
-        that:
-          - "'UnitFileState=enabled' in extend_timer_calendar.stdout_lines"
-          - "'ActiveState=active' in extend_timer_calendar.stdout_lines"
-          - ('OnCalendar=' ~ extend_deadline_calendar ~ ' UTC') in extend_timer_calendar.stdout
-        fail_msg: >-
-          The instance's deadline timer reads '{{ extend_timer_calendar.stdout }}',
+      ansible.builtin.import_tasks: ../tasks/check-deadline-timer.yml
+      become: true
+      vars:
+        deadline_calendar: "{{ extend_deadline_calendar }}"
+        deadline_timer_error: >-
+          The instance's deadline timer reads '{{ bench_deadline_timer.stdout or bench_deadline_timer.stderr }}',
           expected {{ extend_deadline_calendar }} UTC. Run the same `{{ 'extend' | bench_command }}` again.
-        quiet: true
-      register: extend_timer_verified
 
 - name: Finish extending the benchmark session
   hosts: localhost
@@ -341,7 +327,7 @@
             fail_msg: "{{ bench_pending_extension }}"
             quiet: true
           vars:
-            timer_check: "{{ hostvars[groups['benchmark'] | first].extend_timer_verified }}"
+            timer_check: "{{ hostvars[groups['benchmark'] | first].bench_deadline_timer_verified }}"
 
         - name: Record the extended Terraform variables
           ansible.builtin.copy:

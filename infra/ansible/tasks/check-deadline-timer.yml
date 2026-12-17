@@ -1,0 +1,22 @@
+---
+- name: check-deadline-timer | Read the instance's deadline timer
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - bench-deadline.timer
+      - --property=UnitFileState,ActiveState,TimersCalendar
+  register: bench_deadline_timer
+  changed_when: false
+  failed_when: false
+
+- name: check-deadline-timer | Require the timer to be armed for the session deadline
+  ansible.builtin.assert:
+    that:
+      - bench_deadline_timer.rc == 0
+      - "'UnitFileState=enabled' in bench_deadline_timer.stdout_lines"
+      - "'ActiveState=active' in bench_deadline_timer.stdout_lines"
+      - ('OnCalendar=' ~ deadline_calendar ~ ' UTC') in bench_deadline_timer.stdout
+    fail_msg: "{{ deadline_timer_error }}"
+    quiet: true
+  register: bench_deadline_timer_verified

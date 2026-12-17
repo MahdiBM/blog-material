@@ -85,7 +85,7 @@ class SessionOptionsTests(unittest.TestCase):
         self.assertEqual(options.parse_options("down", ["--all-sessions", "--", "--check"]), (
             {"all_sessions": True}, ["--check"],
         ))
-        for flag in ("-n", "--name", "--session-name"):
+        for flag in ("-n", "--name"):
             with self.subTest(flag=flag):
                 self.assert_rejected("down", [flag, "bench", "--all-sessions"])
         for arguments in (["--all-sessions", "--all-sessions"], ["--all-sessions=yes"]):
@@ -93,10 +93,9 @@ class SessionOptionsTests(unittest.TestCase):
                 self.assert_rejected("down", arguments)
         self.assert_rejected("status", ["--all-sessions"])
 
-    def test_previous_name_flag_still_selects_one_session(self):
-        self.assertEqual(options.parse_options("ssh", ["--session-name=bench"]), ({"session_name": "bench"}, [], []))
-        self.assertEqual(options.parse_options("status", ["--session-name", "bench"]), ({"session_name": "bench"}, []))
-        self.assert_rejected("up", ["--name", "bench", "--session-name", "other"])
+    def test_rejects_the_previous_name_flag(self):
+        self.assert_rejected("ssh", ["--session-name=bench"])
+        self.assert_rejected("status", ["--session-name", "bench"])
 
     def test_errors_explain_option_boundaries(self):
         for target in ("up", "extend", "status", "down", "sync", "check-quota", "prepare-for-bootstrap"):
@@ -156,7 +155,7 @@ class RetryCommandTests(unittest.TestCase):
         self.assertEqual(switched, "make status ARGS='--name bench'")
 
     def test_retry_keeps_one_name_and_leaves_native_arguments_alone(self):
-        for flag in ("--name", "--session-name"):
+        for flag in ("--name", "-n"):
             with self.subTest(flag=flag), patch.dict("os.environ", {
                 "BENCH_MAKE_TARGET": "up", "BENCH_SESSION_NAME": "bench",
                 "BENCH_MAKE_ARGS": json.dumps([f"{flag}=bench", "--", "--name", "native"]),

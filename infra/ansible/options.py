@@ -66,10 +66,10 @@ def split_ssh_options(parser, arguments):
     selectors, ssh_options = [], []
     remaining = iter(arguments)
     for argument in remaining:
-        if argument in ("--name", "--session-name", "-n"):
+        if argument in ("--name", "-n"):
             selectors.append(argument)
             selectors.extend(islice(remaining, 1))
-        elif argument.startswith(("--name=", "--session-name=", "-n")) or argument in ("-h", "--help"):
+        elif argument.startswith(("--name=", "-n")) or argument in ("-h", "--help"):
             selectors.append(argument)
         elif len(argument) > 1 and argument.startswith("-"):
             ssh_options.append(argument)
@@ -119,7 +119,6 @@ def parse_options(target, arguments):
             "-n", "--name", dest="session_name", action=StoreOnce, type=session_name,
             metavar="NAME", help="benchmark session name",
         )
-        selectors.add_argument("--session-name", action=StoreOnce, type=session_name, help=argparse.SUPPRESS)
         if target == "down":
             selectors.add_argument(
                 "--all-sessions", action=StoreOnce, nargs=0, const=True, help="destroy all sessions in this checkout",
