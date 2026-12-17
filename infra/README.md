@@ -41,15 +41,10 @@ make prepare-for-bootstrap
 
 My personal experience was that cost allocation tag activation took ~5 hours and quota increases took until next day evening.
 
-## Usage
+## Installation
 
 Run from the repository root; see Requirements above.   
-
-### Bootstrapping
-
-Before the first use, you need to bootstrap the infra.
-This is only required once, next usages should skip this section.
-You'll likely need to wait hours for AWS to accept your requests (see below).
+You'll might need to wait hours for AWS to accept your requests (see below).
 
 ```bash
 # install the pinned tools
@@ -83,7 +78,7 @@ make bootstrap
   - For example `make bootstrap ARGS='-- -auto-approve'` will skip Terraform's confirmation prompt.
 
 > [!WARNING]
-> On a fresh account, activating the cost allocation tag in `make bootstrap` may fail at first.   
+> On a fresh account, activating the cost allocation tags in `make bootstrap` may fail at first.   
 > That's a [documented AWS behavior](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/activating-tags.html). You might see an error like below.   
 > In that case, retry `make bootstrap` every hour or so (up to 24 hours) until it succeeds.   
 
@@ -104,7 +99,7 @@ make: *** [bootstrap] Error 1
 
 Run `make check-quota` and ensure your account has enough CPU quota.   
 AWS can take a few hours to a few days to accept your cpu quota increases, but it typically isn't picky about them.  
-Based on the CPUs in AWS bare-metal instances, a quota of at least 96 CPUs is recommended, but you can also work with 48.
+Based on the CPUs in AWS bare-metal instances, a quota of at least 96 CPUs is recommended..
 
 ### Is Bootstrapping Done?
 
@@ -113,14 +108,14 @@ Based on the CPUs in AWS bare-metal instances, a quota of at least 96 CPUs is re
 > Run `make bootstrap` every hour or so until it succeeds.   
 > It all depends on how fast AWS can allocate the cost allocation tags.
 
-### Using The Setup
+## Usage
 
-After `make bootstrap` has succeeded:
+After installation and `make bootstrap` have succeeded:
 
 ```bash
 # login to AWS
 make aws ARGS='login'
-# compare instance types and hourly prices in the selected region
+# compare instance types and hourly prices in the selected region if you want (not required)
 # use "make list-machines ARGS='--help'" for full info
 make list-machines ARGS='--min-gen 8 --pmu'
 # pick a --name for each instance
@@ -129,7 +124,7 @@ make list-machines ARGS='--min-gen 8 --pmu'
 # --market is spot (default, much cheaper) or on-demand (pricier, no Spot Instance interruptions)
 # --harden to apply hardening; will add ~10 mins to startup time
 # for first try you can use `c9gd.medium` (Possibly ~$0.005/h)
-# Or try `c9g.12xlarge` (full chipset) (Possibly ~$0.5/h)
+# Or try `c9g.12xlarge` (full socket) (Possibly ~$0.5/h)
 make up ARGS='--name instance-c9gd --type c9gd.medium --hours 1 --market spot'
 # make up ARGS='--name instance-c9g --type c9g.12xlarge --hours 1 --market spot'
 
@@ -141,8 +136,9 @@ make down ARGS='--name instance-c9gd'
 ```
 
 > [!TIP]
-> Using Spot Instances is good for your pocket and is typically worth it.\
-> The only catch is that there's a risk that the instance is reclaimed by AWS at any time.
+> Using Spot Instances is healthy for your pocket and is typically worth it.   
+> The only catch is that there's a risk that the instance is reclaimed by AWS at any time in which case your data on the machine will be lost.   
+> You can then re-run `make up` to recreate a new instance.
 
 A few more of the commands:
 
@@ -157,8 +153,10 @@ make status
 make status ARGS='--name instance-c9gd'
 ```
 
+### Notable Behaviors
+
 - `make up` currently uses Ubuntu 26.04 LTS.
-- `make up` takes ~5-15 without hardening enabled.
+- `make up` takes ~5-15 minutes without hardening enabled.
 - `make up` skips OS and SSH hardening by default.
   - Pass `--harden` in `ARGS` to apply hardening either when creating or when resuming an instance.
   - Adds ~10 minutes to the startup time that you'll be billed for.
@@ -167,7 +165,7 @@ make status ARGS='--name instance-c9gd'
   - Pass `ARGS='--ssh-ip=self-ip'` to `make up` to skip the prompt, or if you're on a non-interactive terminal.
   - Pass your own comma-separated CIDRs, e.g. `--ssh-ip 11.22.33.0/24,19.12.43.114/32`, to skip the lookup too.
   - Pass `0.0.0.0/0` to allow all IPv4 addresses. This is discouraged.
-  - If your IP changes, use `make up ARGS='--name <the-name> --ssh-ip self-ip'` to update access and resume the setup.
+  - If your IP changes mid-run, use `make up ARGS='--name <the-name> --ssh-ip self-ip'` to update access and resume the setup.
 - `make list-machines ARGS='--min-gen 8 --max-cpu 96'` lists generations 8 and 9 with up to 96 vCPUs.
 - Spot Instance creation defaults to the cheapest zone. `make up` lists the other prices too.
   - Both `make list-machines` and `make up` only consider Spot prices in zones that offer the instance type and have an available default subnet.
@@ -175,11 +173,7 @@ make status ARGS='--name instance-c9gd'
 - See [EC2 Instance Types](https://aws.amazon.com/ec2/instance-types/) for all `--type` options that AWS offers.
 - `make up` will always print the estimated and maximum total session cost for the instance (like `make status ARGS='--name <the-name>'`) when creating a new one.
   - Disk, public IPv4 and any surplus CPU credits are not included. See [Costs Overview](#costs-overview).
-- Each instance costs according to its spec. The cost can widely vary, from $0.1/hour or less, to ~$2.5+/hour for bare "metal" instances and higher.
-- Spot Instances are a few times cheaper so they are recommended.
-  - The catch compared to On-Demand Instances is that AWS reserves the right to terminate and reclaim a Spot Instance at any time, with a best-effort 2-minute notice ([AWS docs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-instance-termination-notices.html)).
-    - You _should_ still run `make down ARGS='--name <the-name>'` if that instance is terminated.
-  - You can then use `make up` to launch a new Spot Instance.
+- Each instance costs according to its spec. The cost can widely vary, from $0.01/hour or less, to ~$2.5+/hour for bare "metal" instances and higher.
 - After `make down`, you can check the costs in Cost Explorer. Bootstrap Terraform's infra will remain.
   - Filter by `mahdibm-materials-costs=session` to exclude bootstrap costs. For one session name, also filter by `mahdibm-materials-session-costs=<the-name>`.
 - If `make up` fails, run `make up ARGS='--name <the-name>'` to resume it on the running instance.
@@ -218,7 +212,7 @@ Copy results back from the local repository root with `scp -F infra/.sessions/in
 > A fresh instance's bash history is populated with some default commands.\
 > For example you can press ↑ once and you'll get  `run-with-priority swift package benchmark` for free.
 
-### Uninstallation
+## Uninstallation
 
 To remove all that has been installed, run `make down ARGS='--all-sessions'` first, then run `make unbootstrap` and check Terraform's proposed deletions before confirming.
 This removes the alerts, email subscription, budget, shared schedule group and scheduler role. It also deactivates the cost allocation tags.
