@@ -17,3 +17,4 @@ jobs:
       with_coverage: false
       with_tsan: false
       with_api_check: false
+      extra_flags: "--explicit-target-dependency-import-check error -Xswiftc -require-explicit-sendable -Xcc -march=native -Xcc -U__SSE3__"
