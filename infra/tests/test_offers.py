@@ -20,6 +20,43 @@ class ProcessorColorTests(unittest.TestCase):
                 self.assertNotIn("\033", machines.format_row(row, 20, {}))
 
 
+class TerminalColorTests(unittest.TestCase):
+    @patch.dict("os.environ", {"TERM": "xterm-256color", "NO_COLOR": ""})
+    @patch.object(machines, "on_demand_products", return_value={})
+    @patch.object(machines, "spot_interruptions", return_value={})
+    def test_headings_use_a_different_color_from_commands(self, _interruptions, _products):
+        specs = json.dumps([
+            {"type": "c8g.metal", "architectures": ["arm64"], "metal": True, "spot": True, "vcpus": 64, "memory": 65536},
+        ])
+        options = dict.fromkeys(("family", "min_gen", "max_gen", "min_cpu", "max_cpu", "arch", "pmu"), "")
+
+        for background in ("dark", "light", None):
+            with self.subTest(background=background):
+                palette = terminal.bench_palette(True, background)
+                self.assertEqual(len({palette["heading"], palette["command"], palette["value"]}), 3)
+                heading = f"\033[1;{palette['heading']}m"
+                command = f"\033[1;{palette['command']}m"
+                with patch.object(terminal, "PALETTE", palette):
+                    title = terminal.bench_heading("INSTANCE TYPES")
+                    message = terminal.bench_message("Run `make up` with `--name`.")
+                options.update(bare_metal=True, palette=palette, table_heading=title)
+                listing = machines.benchmark_machines(specs, {"c8g.metal": ["az-a"]}, "[]", "", "eu-central-1", options)
+                overview = machines.bench_session_table({}, [], "[]", 0, palette, cost_heading="")
+
+                self.assertIn(heading + "── INSTANCE TYPES", title)
+                self.assertIn(heading + "TYPE", listing)
+                self.assertIn(heading + "SESSION NAME", overview)
+                self.assertIn(command + "./infra/list-machines.sh --help", listing)
+                self.assertIn(command + "`make up`\033[0m", message)
+                self.assertIn(command + "`--name`\033[0m", message)
+
+    @patch.dict("os.environ", {"TERM": "xterm-256color", "NO_COLOR": "1"})
+    def test_no_color_keeps_headings_and_commands_plain(self):
+        with patch.object(terminal, "PALETTE", terminal.bench_palette(True, "dark")):
+            self.assertEqual(terminal.bench_heading("INSTANCE TYPES"), "── INSTANCE TYPES ".ljust(60, "─"))
+            self.assertEqual(terminal.bench_message("Run `make up`."), "Run `make up`.")
+
+
 class SpotOfferTests(unittest.TestCase):
     def test_selects_the_cheapest_positive_price_per_eligible_zone(self):
         zones = machines.bench_machine_zones(

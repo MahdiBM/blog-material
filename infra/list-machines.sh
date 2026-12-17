@@ -137,7 +137,7 @@ progress=''
 if [[ -t 1 && -t 2 ]]; then
   progress='Fetching EC2 instance types, prices and Spot Instance interruption rates...'
   if [[ $MACHINES_COLOR == true ]]; then
-    printf '\033[1;36mFetching\033[0m%s\r' "${progress#Fetching}" >&2
+    printf '\033[1;34mFetching\033[0m%s\r' "${progress#Fetching}" >&2
   else
     printf '%s\r' "$progress" >&2
   fi

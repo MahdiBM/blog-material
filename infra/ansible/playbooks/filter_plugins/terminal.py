@@ -20,9 +20,10 @@ HIG_INCREASED_CONTRAST = {
 }
 
 STYLES = {
+    "heading": "purple",
     "command": "cyan",
-    "progress": "cyan",
-    "value": "cyan",
+    "progress": "indigo",
+    "value": "blue",
     "success": "green",
     "price": "green",
     "limit": "yellow",
@@ -36,12 +37,15 @@ def bench_palette(enabled, background=None):
         return PALETTE
     if not enabled or os.environ.get("NO_COLOR") or os.environ.get("TERM") == "dumb":
         return {}
-    if background not in ("light", "dark"):
-        return {name: native for name, (native, _, _) in HIG_INCREASED_CONTRAST.items()}
-    return {
-        name: f"38;2;{light if background == 'light' else dark}"
-        for name, (_, light, dark) in HIG_INCREASED_CONTRAST.items()
-    }
+    if background in ("light", "dark"):
+        palette = {
+            name: f"38;2;{light if background == 'light' else dark}"
+            for name, (_, light, dark) in HIG_INCREASED_CONTRAST.items()
+        }
+    else:
+        palette = {name: native for name, (native, _, _) in HIG_INCREASED_CONTRAST.items()}
+    palette.update({role: palette[color] for role, color in STYLES.items()})
+    return palette
 
 
 def terminal_palette():
@@ -128,14 +132,14 @@ def bench_command(target, **changes):
 
 
 def bench_color(text, role):
-    color = PALETTE.get(STYLES[role]) if role else None
+    color = PALETTE.get(role)
     if not color or not text:
         return text
     return f"\033[1;{color}m{text}\033[0m"
 
 
 def bench_heading(title):
-    return bench_color(f"── {title} ".ljust(60, "─"), "value")
+    return bench_color(f"── {title} ".ljust(60, "─"), "heading")
 
 
 def bench_ssh_ranges(text):
@@ -158,7 +162,7 @@ def bench_message(text):
         if text.startswith(prefix):
             text = bench_color(prefix, role) + text[len(prefix):]
             break
-    return re.sub(r"`(?:make |\./infra/list-machines\.sh )[^`\n]+`", lambda match: bench_color(match[0], "command"), text)
+    return re.sub(r"`[^`\n]+`", lambda match: bench_color(match[0], "command"), text)
 
 
 class FilterModule:

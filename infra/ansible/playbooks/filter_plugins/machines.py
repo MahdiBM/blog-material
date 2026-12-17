@@ -183,7 +183,7 @@ def machine_name(name, palette):
 
 
 def launch_command(name, palette):
-    command = palette.get("cyan")
+    command = palette.get("command")
     family = name.split(".", 1)[0]
     prefix = highlight(f"  make up ARGS='--name instance-{family} --type ", command, bold=True)
     suffix = highlight(" --hours 1 --market spot'", command, bold=True)
@@ -198,11 +198,11 @@ def format_row(row, width, palette):
     cpu_color = PROCESSOR_COLORS[vendor[0].lower()] if vendor else arch_color
     architecture = highlight(f"{arch:<6}", palette.get(arch_color))
     processor = highlight(f"{cpu:<{width}}", palette.get(cpu_color) if cpu != "-" else None)
-    capacity = highlight(f"{vcpus:>5} {memory:>7}", palette.get("blue"))
-    spot_price = highlight(f"{spot:>9}", palette.get("green") if spot != "-" else None)
-    history = highlight(f"{interrupted:>11}", palette.get("yellow") if interrupted.startswith(">") else None)
+    capacity = highlight(f"{vcpus:>5} {memory:>7}", palette.get("value"))
+    spot_price = highlight(f"{spot:>9}", palette.get("price") if spot != "-" else None)
+    history = highlight(f"{interrupted:>11}", palette.get("warning") if interrupted.startswith(">") else None)
     counters = highlight(f"{pmu:<4}", palette.get("yellow") if pmu == "full" else None, bold=True)
-    on_demand = highlight(f"{price:>10}", palette.get("yellow") if price != "-" else None)
+    on_demand = highlight(f"{price:>10}", palette.get("limit") if price != "-" else None)
     return (
         f"{machine} {architecture} {spot_price} {history}  {counters}  {processor} "
         f"{capacity} {on_demand}"
@@ -264,18 +264,18 @@ def benchmark_machines(descriptions, zones, spot_prices, pricing, region, option
         return f"No instance types in {region} match the filters. `make list-machines ARGS=--help` lists the available filters."
 
     palette = options["palette"]
-    location = highlight(region, palette.get("cyan"), bold=True)
-    help_command = highlight("./infra/list-machines.sh --help", palette.get("cyan"), bold=True)
+    location = highlight(region, palette.get("value"), bold=True)
+    help_command = highlight("./infra/list-machines.sh --help", palette.get("command"), bold=True)
     type_label = "type" if len(rows) == 1 else "types"
     lines = [f"{location} · {len(rows)} Linux {type_label} · USD/hour per instance · {help_command}"]
     if trials:
         trial_price, trial = min(trials)
-        offer = highlight(f"${bench_usd(trial_price)}/h", palette.get("green"))
+        offer = highlight(f"${bench_usd(trial_price)}/h", palette.get("price"))
         lines.append(f"Cheapest Spot Instance with full CPU counters ({offer})")
         lines.append(launch_command(trial, palette))
         if metals and min(metals)[1] != trial:
             metal_price, metal = min(metals)
-            offer = highlight(f"${bench_usd(metal_price)}/h", palette.get("green"))
+            offer = highlight(f"${bench_usd(metal_price)}/h", palette.get("price"))
             lines.append(f"Cheapest bare-metal Spot Instance ({offer})")
             lines.append(launch_command(metal, palette))
     else:
@@ -284,7 +284,7 @@ def benchmark_machines(descriptions, zones, spot_prices, pricing, region, option
     lines.append(f"Interrupted = share of each type's Linux Spot Instances interrupted in {region} over the last 30 days (- = unavailable).")
     header = ("TYPE", "Arch", "Spot", "Interrupted", "PMU", "Processor", "vCPUs", "RAM GiB", "On-Demand")
     headings = format_row(header, cpu_width, {})
-    lines.append(highlight(headings, palette.get("cyan"), bold=True))
+    lines.append(highlight(headings, palette.get("heading"), bold=True))
     lines.extend(format_row(row, cpu_width, palette) for _, _, row in sorted(rows))
     return "\n".join(lines)
 
@@ -346,18 +346,20 @@ def bench_session_table(sessions, instances, prices, now, palette, *, cost_headi
     widths = [max(map(len, column)) for column in zip(*rows)]
     lines = []
     for index, row in enumerate(rows):
-        state_color = "green" if row[4] == "running" else "yellow"
-        styles = ("cyan", None, None, None, state_color, "red" if row[5] == "passed" else "yellow", "green", "yellow")
+        state_color = "success" if row[4] == "running" else "warning"
+        styles = ("value", None, None, None, state_color, "error" if row[5] == "passed" else "limit", "price", "limit")
         cells = []
         for column, value in enumerate(row):
             cell = value.rjust(widths[column]) if column >= 5 else value.ljust(widths[column])
-            cells.append(highlight(cell, palette.get(styles[column] if index else "cyan"), bold=index == 0))
+            cells.append(highlight(cell, palette.get(styles[column] if index else "heading"), bold=index == 0))
         lines.append("  ".join(cells))
     if not sessions:
         lines.append("No sessions recorded in this checkout. `make list-machines` shows available instance types.")
     else:
         total = "unavailable" if missing_estimate else "$" + bench_usd(estimated)
         cap = "unavailable" if missing_maximum else "$" + bench_usd(maximum, maximum=True)
+        total = highlight(total, palette.get("warning" if missing_estimate else "price"), bold=True)
+        cap = highlight(cap, palette.get("limit"), bold=True)
         lines.extend(("", cost_heading))
         lines.append(f"  Estimated {total} · Maximum {cap}")
         lines.append("For details, run `make status ARGS='-n <name>'`.")
