@@ -55,13 +55,8 @@ resource "aws_scheduler_schedule" "warning" {
 
     input = jsonencode({
       TopicArn = module.constants.alerts_topic_arn
-      Subject  = local.legacy_session ? "mahdibm-materials bench: ${var.instance_type} terminates in ${module.constants.warning_minutes} minutes" : "Benchmark ${terraform.workspace} ends in ${module.constants.warning_minutes} minutes"
-      Message = join("\n", compact(local.legacy_session ? [
-        "${local.instance_summary} terminates at ${local.deadline}.",
-        "Copy results off the instance now. To keep working for one more hour, run `make extend ARGS='--additional-hours 1'` before the deadline.",
-        "Run `make down` when finished, even if the instance has already terminated.",
-        var.alert_cost_summary,
-        ] : [
+      Subject  = "Benchmark ${terraform.workspace} ends in ${module.constants.warning_minutes} minutes"
+      Message = join("\n", compact([
         "Session ${terraform.workspace}: ${local.instance_summary} terminates at ${local.deadline}.",
         "Run `${local.session_status}` and confirm the instance ID in this notice before acting.",
         "Copy results off the instance now. To keep working for one more hour, run `${local.session_extend}` before the deadline.",

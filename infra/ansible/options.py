@@ -59,7 +59,7 @@ def ssh_ranges(value):
             raise argparse.ArgumentTypeError(f"invalid CIDR: {cidr}") from error
     if not any(network.version == 4 for network in networks):
         raise argparse.ArgumentTypeError("include at least one IPv4 CIDR")
-    return value
+    return ",".join(map(str, networks))
 
 
 def split_ssh_options(parser, arguments):

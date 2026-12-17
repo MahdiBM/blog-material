@@ -16,6 +16,9 @@
     - name: clean-up-failed-launch | Verify ownership before destroying resources
       ansible.builtin.import_tasks: check-session-ownership.yml
 
+    - name: clean-up-failed-launch | Terminate the instance before removing its AWS deadline
+      ansible.builtin.import_tasks: terminate-instance.yml
+
     - name: clean-up-failed-launch | Destroy resources from the failed launch
       cloud.terraform.terraform:
         project_path: "{{ bench_terraform_dir }}"

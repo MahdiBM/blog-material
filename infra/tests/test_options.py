@@ -35,7 +35,7 @@ class SessionOptionsTests(unittest.TestCase):
             "hours": "12",
             "market": "on-demand",
             "zone": "us-east-2b",
-            "ssh_ip": "192.0.2.1/24,2001:db8::/32",
+            "ssh_ip": "192.0.2.0/24,2001:db8::/32",
             "harden": "true",
         })
         self.assertEqual(native, ["-vv", "-e", "value with spaces", "--", "-n"])
@@ -49,6 +49,11 @@ class SessionOptionsTests(unittest.TestCase):
         self.assertEqual(options.parse_options("up", ["-n", "bench", "-S"]), (
             {"session_name": "bench", "harden": "yes"}, [],
         ))
+
+    def test_ssh_ranges_use_canonical_network_addresses(self):
+        self.assertEqual(options.ssh_ranges("192.0.2.17/24,2001:0DB8:1:0::A/64"), "192.0.2.0/24,2001:db8:1::/64")
+        self.assertEqual(options.ssh_ranges("192.0.2.17/32,2001:db8::a/128"), "192.0.2.17/32,2001:db8::a/128")
+        self.assertEqual(options.ssh_ranges("self-ip"), "self-ip")
 
     def test_rejects_invalid_and_duplicate_up_options(self):
         for arguments in (

@@ -48,13 +48,15 @@
   failed_when: >-
     ownership_live.rc != 0 and ownership_live.stderr is not search('\(ResourceNotFound(Exception)?\)')
 
+- name: check-session-ownership | Match the recorded IDs and tags against AWS
+  ansible.builtin.set_fact:
+    bench_live_resources: >-
+      {{ ownership_live.results
+         | bench_live_ownership(bench_tag_key, bench_project, bench_session_tag_key, bench_session_name) }}
+
 - name: check-session-ownership | Require the recorded IDs to have the selected ownership
   ansible.builtin.assert:
     that:
-      - ownership_mismatches | length == 0
-    fail_msg: "AWS ownership does not match this session for {{ ownership_mismatches | join(', ') }}. Check those resources before retrying."
+      - bench_live_resources.mismatches | length == 0
+    fail_msg: "AWS ownership does not match this session for {{ bench_live_resources.mismatches | join(', ') }}. Check those resources before retrying."
     quiet: true
-  vars:
-    ownership_mismatches: >-
-      {{ ownership_live.results
-         | bench_live_ownership(bench_tag_key, bench_project, bench_session_tag_key, bench_session_name) }}

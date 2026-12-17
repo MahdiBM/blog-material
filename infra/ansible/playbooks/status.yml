@@ -49,7 +49,7 @@
 
     - name: Fetch the instance's current Spot price
       ansible.builtin.import_tasks: ../tasks/read-session-spot-price.yml
-      when: status_market == 'spot' and bench_instance_state == 'running'
+      when: status_market == 'spot' and bench_instance_state in ['pending', 'running']
 
     - name: Estimate the session cost
       ansible.builtin.import_tasks: ../tasks/estimate-session-cost.yml

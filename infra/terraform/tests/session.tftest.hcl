@@ -65,7 +65,7 @@ run "spot" {
     error_message = "Spot Instances should terminate on interruption."
   }
   assert {
-    condition     = jsondecode(aws_scheduler_schedule.terminate.target[0].input).InstanceIds[0] == aws_instance.bench.id
+    condition     = jsondecode(aws_scheduler_schedule.terminate.target[0].input) == { InstanceIds = [aws_instance.bench.id] }
     error_message = "The deadline schedule must target this instance."
   }
   assert {
@@ -73,8 +73,8 @@ run "spot" {
       aws_scheduler_schedule.terminate.schedule_expression == "at(2030-01-01T01:00:00)" &&
       aws_scheduler_schedule.warning.schedule_expression == "at(2030-01-01T00:45:00)" &&
       strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, var.alert_cost_summary) &&
-      strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "--additional-hours 1") &&
-      strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "make down")
+      strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "make extend ARGS='--name ${terraform.workspace} --additional-hours 1'") &&
+      strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "make down ARGS='--name ${terraform.workspace}'")
     )
     error_message = "The 15-minute warning must include the estimate and explain how to extend or end the session."
   }
@@ -118,22 +118,18 @@ run "spot" {
     error_message = "Named sessions must have independent resource names and tags. The legacy session must retain its original names and tags."
   }
   assert {
-    condition = terraform.workspace == "default" ? (
-      startswith(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "Spot Instance ${aws_instance.bench.id}") &&
-      strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "make extend ARGS='--additional-hours 1'") &&
-      strcontains(one(aws_cloudwatch_event_target.spot_interruptions[0].input_transformer).input_template, "`make down`")
-      ) : (
+    condition = (
       alltrue([
         for message in [
           jsondecode(aws_scheduler_schedule.warning.target[0].input).Message,
           aws_cloudwatch_metric_alarm.schedule_errors.alarm_description,
           one(aws_cloudwatch_event_target.spot_interruptions[0].input_transformer).input_template,
-        ] : strcontains(message, "--name ${terraform.workspace}") && strcontains(message, "confirm the instance ID in this notice")
+        ] : strcontains(message, "make down ARGS='--name ${terraform.workspace}'") && strcontains(message, "confirm the instance ID in this notice")
       ]) &&
       strcontains(aws_cloudwatch_metric_alarm.schedule_errors.alarm_description, aws_instance.bench.id) &&
       strcontains(one(aws_cloudwatch_event_target.spot_interruptions[0].input_transformer).input_template, "<instance>")
     )
-    error_message = "Named alerts must identify the instance and direct the operator to verify its ID before acting. Legacy alerts must preserve their commands."
+    error_message = "Every alert must identify the session, include its name in commands and ask the operator to verify the instance ID."
   }
 }
 run "on_demand" {

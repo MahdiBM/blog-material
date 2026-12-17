@@ -41,6 +41,9 @@
       ansible.builtin.meta: end_play
       when: bench_preflight_only | default(false)
 
+    - name: Terminate the instance before removing its AWS deadline
+      ansible.builtin.import_tasks: ../tasks/terminate-instance.yml
+
     - name: Check for the session's Terraform variables
       ansible.builtin.stat:
         path: "{{ bench_tfvars_file }}"

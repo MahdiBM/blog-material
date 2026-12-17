@@ -5,6 +5,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -20,6 +21,7 @@ SESSIONS = INFRA / ".sessions"
 WORKSPACES = TERRAFORM / "terraform.tfstate.d"
 LOCKS = SESSIONS / ".locks"
 SHARED_PLAYBOOKS = {"prepare-for-bootstrap", "check-quota", "list-machine-prices", "check-bootstrap", "overview"}
+ANSIBLE_PREVIEW = {"-h", "--help", "--version", "--list-hosts", "--list-tags", "--list-tasks", "--syntax-check", "-C", "--check"}
 
 
 class SessionError(Exception):
@@ -243,6 +245,15 @@ def bootstrap(target, arguments):
     subprocess.run(["terraform", action, *arguments], cwd=folder, check=True)
 
 
+def down(name, arguments):
+    playbook("down", arguments, name, bench_preflight_only=False)
+    if ANSIBLE_PREVIEW.isdisjoint(arguments) and session_record(name) is not None:
+        raise SessionError(
+            f"Cleanup of `{name}` could not be verified. The instance may still be running. "
+            f"Check `make status ARGS='--name {name}'`."
+        )
+
+
 def down_all(arguments):
     names = session_names()
     prepare("ansible-dependencies", "session-init")
@@ -255,11 +266,10 @@ def down_all(arguments):
         playbook("down", [], name, bench_preflight_only=True)
     completed = []
     for name in names:
-        print(f"Removing session `{name}`…", flush=True)
+        if ANSIBLE_PREVIEW.isdisjoint(arguments):
+            print(f"Removing session `{name}`…", flush=True)
         try:
-            playbook("down", arguments, name, bench_preflight_only=False)
-            if session_record(name) is not None:
-                raise SessionError(f"Cleanup of `{name}` could not be verified.")
+            down(name, arguments)
         except (subprocess.CalledProcessError, SessionError, KeyboardInterrupt) as error:
             remaining = names[len(completed):]
             raise SessionError(
@@ -268,7 +278,8 @@ def down_all(arguments):
                 f"Still to verify: {', '.join(remaining)}"
             ) from error
         completed.append(name)
-    print(f"Removed all sessions: {', '.join(completed)}.")
+    if ANSIBLE_PREVIEW.isdisjoint(arguments):
+        print(f"Removed all sessions: {', '.join(completed)}.")
 
 
 def connect(options, ssh_options, remote):
@@ -315,11 +326,14 @@ def run(target, arguments):
     with lock("project", shared=True), lock(f"session-{name}"):
         check_selection(target, options, arguments)
         prepare("ansible-dependencies", "session-init")
+        if target == "down":
+            return down(name, native)
         extra = {"bench_options": options}
         if target == "up":
             extra["interactive"] = sys.stdin.isatty()
-        if target == "down":
-            extra["bench_preflight_only"] = False
+        if target in ("up", "sync"):
+            with tempfile.TemporaryDirectory(prefix="benchmark-snapshot-") as workspace:
+                return playbook(target, native, name, bench_sync_workspace=workspace, **extra)
         playbook(target, native, name, **extra)
 
 

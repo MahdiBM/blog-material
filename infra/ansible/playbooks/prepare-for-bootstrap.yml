@@ -7,71 +7,18 @@
   connection: local
   gather_facts: false
 
-  vars:
-    prepare_cost_tag: "{{ bench_project }}-costs"
-    prepare_topic_arn: "arn:aws:sns:{{ bench_region }}:{{ bench_account_id }}:{{ bench_alerts_topic_name }}"
-    prepare_topic_tags:
-      - Key: "{{ bench_tag_key }}"
-        Value: "{{ bench_project }}"
-      - Key: ManagedBy
-        Value: terraform
-      - Key: "{{ prepare_cost_tag }}"
-        Value: bootstrap
-    prepare_session_tag:
-      Key: "{{ bench_session_tag_key }}"
-      Value: bootstrap
-    prepare_all_tags: "{{ prepare_topic_tags + [prepare_session_tag] }}"
-
   tasks:
-    - name: Read the tags on the project's SNS topic
-      ansible.builtin.command:
-        argv:
-          - aws
-          - sns
-          - list-tags-for-resource
-          - --resource-arn
-          - "{{ prepare_topic_arn }}"
-          - --region
-          - "{{ bench_region }}"
-          - --output
-          - json
-          - --profile
-          - "{{ bench_aws_profile }}"
-      register: prepare_topic
-      changed_when: false
-      failed_when: false
-      vars:
-        ansible_callback_diy_playbook_on_task_start_msg: |-
+    - name: Show the cost allocation tags heading
+      ansible.builtin.debug:
+        msg: |-
 
           {{ 'COST ALLOCATION TAGS' | bench_heading }}
-        ansible_callback_diy_runner_on_ok_msg: ""
 
-    - name: Require access to the project's SNS topic tags
-      ansible.builtin.assert:
-        that:
-          - prepare_topic.rc == 0 or prepare_topic.stderr is search('\((Resource)?NotFound(Exception)?\)')
-        fail_msg: |-
-          Could not check the SNS topic '{{ bench_alerts_topic_name }}' in {{ bench_region }}.
-          Check sns:ListTagsForResource access, then retry `make prepare-for-bootstrap`.
-          {{ prepare_topic.stderr | trim }}
-        quiet: true
+    - name: Check the project's SNS topic ownership
+      ansible.builtin.import_tasks: ../tasks/check-bootstrap-topic.yml
       vars:
+        bootstrap_topic_retry: prepare-for-bootstrap
         ansible_callback_diy_runner_on_ok_msg: ""
-
-    - name: Require the existing topic to have the project's bootstrap tags
-      ansible.builtin.assert:
-        that:
-          - prepare_topic_tags | difference(prepare_existing_tags) | length == 0
-          - prepare_named_tag in [[], [prepare_session_tag]]
-        fail_msg: >-
-          The SNS topic '{{ bench_alerts_topic_name }}' in {{ bench_region }} already exists with different tags.
-          Check the topic's ownership before running `make bootstrap`.
-        quiet: true
-      when: prepare_topic.rc == 0
-      vars:
-        ansible_callback_diy_runner_on_ok_msg: ""
-        prepare_existing_tags: "{{ (prepare_topic.stdout | from_json).Tags | default([]) }}"
-        prepare_named_tag: "{{ prepare_existing_tags | selectattr('Key', 'equalto', bench_session_tag_key) | list }}"
 
     - name: Check whether AWS Billing has discovered both of the project's cost allocation tags
       ansible.builtin.command:
@@ -80,7 +27,7 @@
           - ce
           - list-cost-allocation-tags
           - --tag-keys
-          - "{{ prepare_cost_tag }}"
+          - "{{ bench_bootstrap_cost_tag }}"
           - "{{ bench_session_tag_key }}"
           - --region
           - "{{ bench_billing_region }}"
@@ -104,9 +51,8 @@
     - name: Show the cost allocation tags and any remaining steps
       when: prepare_billing.rc == 0
       vars:
-        prepare_existing_tags: "{{ (prepare_topic.stdout | from_json).Tags | default([]) if prepare_topic.rc == 0 else [] }}"
         prepare_billing_tags: "{{ (prepare_billing.stdout | from_json).CostAllocationTags | default([]) if prepare_billing.rc == 0 else [] }}"
-        prepare_missing_tags: "{{ [prepare_cost_tag, bench_session_tag_key] | difference(prepare_billing_tags | map(attribute='TagKey')) | sort }}"
+        prepare_missing_tags: "{{ [bench_bootstrap_cost_tag, bench_session_tag_key] | difference(prepare_billing_tags | map(attribute='TagKey')) | sort }}"
       block:
         - name: Show tags already discovered by AWS Billing
           ansible.builtin.debug:
@@ -123,11 +69,11 @@
         - name: Show how to apply the tags ahead of bootstrap
           ansible.builtin.debug:
             msg: |-
-              {% if prepare_topic.rc != 0 %}
+              {% if bench_bootstrap_topic.rc != 0 %}
               Create the SNS topic with both cost allocation tags.
                 {{ prepare_create_topic | bench_color('command') }}
               AWS Billing can take up to 24 hours to find {{ prepare_missing_tags | join(', ') }}.
-              {% elif prepare_session_tag not in prepare_existing_tags and bench_session_tag_key in prepare_missing_tags %}
+              {% elif bench_bootstrap_session_tag not in bench_bootstrap_existing_tags and bench_session_tag_key in prepare_missing_tags %}
               Add the session cost tag to the existing SNS topic.
                 {{ prepare_tag_topic | bench_color('command') }}
               AWS Billing can take up to 24 hours to find {{ bench_session_tag_key }}.
@@ -140,7 +86,8 @@
           vars:
             prepare_create_topic: >-
               make aws ARGS='sns create-topic --name {{ bench_alerts_topic_name }} --tags
-              {% for tag in prepare_all_tags %}Key={{ tag.Key }},Value={{ tag.Value }} {% endfor %}--region {{ bench_region }}'
+              {% for tag in (bench_bootstrap_topic_tags + [bench_bootstrap_session_tag]) %}Key={{ tag.Key }},Value={{ tag.Value }} {% endfor %}--region
+              {{ bench_region }}'
             prepare_tag_topic: >-
-              make aws ARGS='sns tag-resource --resource-arn {{ prepare_topic_arn }}
-              --tags Key={{ prepare_session_tag.Key }},Value={{ prepare_session_tag.Value }} --region {{ bench_region }}'
+              make aws ARGS='sns tag-resource --resource-arn {{ bench_bootstrap_topic_arn }}
+              --tags Key={{ bench_bootstrap_session_tag.Key }},Value={{ bench_bootstrap_session_tag.Value }} --region {{ bench_region }}'

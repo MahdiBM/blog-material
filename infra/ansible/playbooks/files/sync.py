@@ -2,19 +2,69 @@ import hashlib
 import json
 import os
 import stat
+import subprocess
 import sys
 from contextlib import ExitStack
+from pathlib import Path
 
 
 DIRECTORY_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW
 FILE_FLAGS = os.O_NOFOLLOW | os.O_NONBLOCK
 
 
-def fingerprint(root, path):
+def path_parts(path):
     parts = path.split("/")
     if any(part in ("", ".", "..", ".git") for part in parts):
         raise ValueError(f"Invalid snapshot path: {path!r}")
+    return parts
 
+
+def stage(repository, tree, directory):
+    entries = subprocess.check_output(["git", "--no-replace-objects", "ls-tree", "-rz", tree], cwd=repository)
+    entries = [entry.split(b"\t", 1) for entry in entries.split(b"\0") if entry]
+    directory.mkdir(mode=0o755)
+    links = []
+    command = ["git", "--no-replace-objects", "cat-file", "--batch"]
+    with subprocess.Popen(command, cwd=repository, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as git:
+        for metadata, name in entries:
+            mode, _, object_id = metadata.split()
+            path = directory.joinpath(*path_parts(os.fsdecode(name)))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if mode == b"160000":
+                path.mkdir()
+                continue
+
+            git.stdin.write(object_id + b"\n")
+            git.stdin.flush()
+            header = git.stdout.readline().split()
+            if len(header) != 3 or header[:2] != [object_id, b"blob"]:
+                raise ValueError(f"Cannot read snapshot blob {object_id.decode()} for {name!r}")
+            size = int(header[2])
+            if mode == b"120000":
+                links.append((path, os.fsdecode(git.stdout.read(size))))
+            else:
+                with path.open("xb") as file:
+                    while size:
+                        chunk = git.stdout.read(min(size, 1024 * 1024))
+                        if not chunk:
+                            raise EOFError(f"Incomplete snapshot blob for {name!r}")
+                        file.write(chunk)
+                        size -= len(chunk)
+                path.chmod(int(mode, 8) & 0o777)
+            if git.stdout.read(1) != b"\n":
+                raise ValueError(f"Incomplete snapshot blob for {name!r}")
+
+        git.stdin.close()
+        if git.wait() != 0:
+            raise subprocess.CalledProcessError(git.returncode, command)
+
+    for path, target in links:
+        path.symlink_to(target)
+    return b"".join(name + b"\0" for _, name in entries)
+
+
+def fingerprint(root, path):
+    parts = path_parts(path)
     with ExitStack() as directories:
         parent = root
         for directory in parts[:-1]:
@@ -55,7 +105,12 @@ def recover(root, fingerprints):
 
 
 def main():
-    action, directory = sys.argv[1:]
+    action, directory, *arguments = sys.argv[1:]
+    if action == "stage":
+        tree, destination = arguments
+        sys.stdout.buffer.write(stage(directory, tree, Path(destination)))
+        return
+
     operation = {"capture": capture, "recover": recover}[action]
     root = os.open(directory, DIRECTORY_FLAGS)
     try:

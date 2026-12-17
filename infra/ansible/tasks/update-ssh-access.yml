@@ -20,6 +20,7 @@
         plan_tfvars_file: "{{ bench_ssh_tfvars_file }}"
         plan_file_path: "{{ up_ssh_plan }}"
         plan_description: SSH rule changes
+        plan_targets: "{{ ['aws_vpc_security_group_ingress_rule.ssh'] if bench_legacy_session else [] }}"
 
     - name: update-ssh-access | Refuse to change anything except the SSH rules
       ansible.builtin.assert:

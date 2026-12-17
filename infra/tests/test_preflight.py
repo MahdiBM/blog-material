@@ -100,6 +100,22 @@ class PreflightTests(unittest.TestCase):
                 else:
                     self.assertNotIn("being billed", output)
 
+    def test_pending_spot_session_shows_an_estimate_without_a_billing_notice(self):
+        self.responses.update({"describe-instances": ["pending", None, None], "describe-spot-price-history": "0.0053"})
+        self.expected_arguments["describe-spot-price-history"] = ["--availability-zone", "us-east-2c", "c9gd.medium"]
+        output = self.run_playbook(
+            "playbooks/status.yml", succeeds=True, bench_session_exists=True, bench_session_dir=str(self.root),
+            bench_session_outputs={
+                "account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2c",
+                "instance_id": "i-bench", "instance_type": "c9gd.medium", "public_ip": "192.0.2.1",
+                "hours": 2, "market": "spot", "hourly_price_usd": "0.0534",
+                "deadline_unix": 1893459600, "deadline_calendar": "2030-01-01 01:00:00 UTC",
+            },
+            cost_interruption="unavailable", bench_seconds_left=3600,
+        )
+        self.assertIn("$0.0106   at $0.0053/h", output)
+        self.assertNotIn("being billed", output)
+
     def test_down_checks_aws_before_reporting_cleanup(self):
         self.responses.update({"describe-instances": [], "describe-volumes": [], "list-schedules": []})
         self.expected_arguments.update({
@@ -122,6 +138,39 @@ class PreflightTests(unittest.TestCase):
         self.responses["describe-vpcs"] = []
         output = self.run_playbook("playbooks/check-bootstrap.yml", succeeds=False, bootstrap_action="bootstrap")
         self.assertIn("make aws ARGS='ec2 create-default-vpc'", output)
+
+    def test_bootstrap_allows_a_missing_or_project_owned_topic(self):
+        self.responses["describe-vpcs"] = ["vpc-default"]
+        self.expected_arguments["list-tags-for-resource"] = [
+            "arn:aws:sns:us-east-2:123456789012:mahdibm-materials-alerts", "us-east-2", "mahdibm-materials",
+        ]
+        tags = [
+            {"Key": "Project", "Value": "mahdibm-materials"},
+            {"Key": "ManagedBy", "Value": "terraform"},
+            {"Key": "mahdibm-materials-costs", "Value": "bootstrap"},
+        ]
+        for topic in (
+            {"error": "An error occurred (ResourceNotFound) when calling the ListTagsForResource operation"},
+            {"Tags": tags},
+            {"Tags": [*tags, {"Key": "mahdibm-materials-session-costs", "Value": "bootstrap"}]},
+        ):
+            with self.subTest(topic=topic):
+                self.responses["list-tags-for-resource"] = topic
+                self.run_playbook("playbooks/check-bootstrap.yml", succeeds=True, bootstrap_action="bootstrap")
+
+    def test_bootstrap_rejects_an_unreadable_or_foreign_topic(self):
+        self.responses["describe-vpcs"] = ["vpc-default"]
+        for topic, message in (
+            (
+                {"error": "An error occurred (AccessDenied) when calling the ListTagsForResource operation"},
+                "Check sns:ListTagsForResource access, then retry `make bootstrap`.",
+            ),
+            ({"Tags": [{"Key": "Project", "Value": "someone-else"}]}, "Check the topic's ownership"),
+        ):
+            with self.subTest(topic=topic):
+                self.responses["list-tags-for-resource"] = topic
+                output = self.run_playbook("playbooks/check-bootstrap.yml", succeeds=False, bootstrap_action="bootstrap")
+                self.assertIn(message, output)
 
     def test_unbootstrap_protects_a_session_even_without_local_files(self):
         self.responses.update({
@@ -176,7 +225,7 @@ class PreflightTests(unittest.TestCase):
         self.run_playbook("playbooks/down.yml", succeeds=True, session="ci", bench_session_dir=str(path))
         self.assertFalse(path.exists())
 
-    def test_down_compares_the_recorded_instance_id_with_its_live_tags(self):
+    def recorded_instance(self):
         terraform = self.root / "terraform"
         state = {"resources": [{
             "mode": "managed", "type": "aws_instance", "name": "bench",
@@ -189,7 +238,7 @@ class PreflightTests(unittest.TestCase):
             {"Key": "mahdibm-materials-session-costs", "Value": "ci"},
         ]
         self.responses.update({
-            "describe-instances": {"scoped": [], "by-id": [{"InstanceId": "i-test", "Tags": tags}]},
+            "describe-instances": {"scoped": [], "by-id": [{"InstanceId": "i-test", "Tags": tags, "State": {"Name": "running"}}]},
             "describe-volumes": [], "list-schedules": [], "list-schedule-groups": [],
         })
         selected = {
@@ -197,7 +246,32 @@ class PreflightTests(unittest.TestCase):
             "bench_session_outputs": {"account_id": "123456789012", "region": "us-east-2", "session_name": "ci"},
             "bench_session_dir": str(self.root / "session"),
         }
+        return selected, tags
+
+    def test_down_waits_for_termination_before_destroying_the_schedule(self):
+        selected, _ = self.recorded_instance()
         self.run_playbook("playbooks/down.yml", succeeds=True, **selected)
+        selected["bench_preflight_only"] = False
+        self.responses["terminate-instances"] = {}
+        self.responses["wait"] = {"error": "Waiter timed out"}
+        self.expected_arguments.update({
+            "terminate-instances": ["--instance-ids", "i-test", "--region", "us-east-2", "--profile", "mahdibm-materials"],
+            "wait": ["instance-terminated", "--instance-ids", "i-test", "--region", "us-east-2", "--profile", "mahdibm-materials"],
+        })
+        output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
+        self.assertIn("Waiter timed out", output)
+        self.assertIn("Cleanup stopped before removing the schedules", output)
+        self.assertNotIn("Terraform failed to destroy", output)
+        self.responses["wait"] = {}
+        output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
+        self.assertLess(output.index("Wait for EC2 to confirm termination"), output.index("Terraform failed to destroy"))
+        self.responses["describe-instances"]["by-id"][0]["State"]["Name"] = "terminated"
+        output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
+        self.assertNotIn("Request termination", output)
+        self.assertIn("Terraform failed to destroy", output)
+
+    def test_down_compares_the_recorded_instance_id_with_its_live_tags(self):
+        selected, tags = self.recorded_instance()
         tags[1]["Value"] = "session-ci"
         output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
         self.assertIn("AWS ownership does not match this session for i-test", output)

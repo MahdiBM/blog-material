@@ -5,6 +5,7 @@
     state: present
     variables_files:
       - "{{ plan_tfvars_file }}"
+    targets: "{{ plan_targets | default(omit) }}"
     plan_file: "{{ plan_file_path }}"
   check_mode: true
   register: plan_result

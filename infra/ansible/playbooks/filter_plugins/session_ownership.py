@@ -121,6 +121,7 @@ def bench_scope_checks(resources, project, group, name, account, region):
 
 def bench_live_ownership(results, project_tag, project, session_tag, name):
     mismatches = []
+    instances = []
     for result in results:
         check = result["item"]
         if result["rc"] != 0:
@@ -156,7 +157,9 @@ def bench_live_ownership(results, project_tag, project, session_tag, name):
             volumes_match = not volumes.difference(check.get("volumes", []))
             if tags.get(project_tag) != project or not session_matches or not id_matches or not volumes_match:
                 mismatches.append(check["id"])
-    return mismatches
+            elif check.get("id_field") == "InstanceId" and record["State"]["Name"] != "terminated":
+                instances.append(record["InstanceId"])
+    return {"mismatches": mismatches, "instances": instances}
 
 
 def bench_unknown_sessions(instances, volumes, schedules, groups, names, project, session_tag):

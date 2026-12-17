@@ -114,13 +114,39 @@ class SessionTests(unittest.TestCase):
             ("status", ["-n", "arm"]),
             ("sync", ["-n", "arm"]),
             ("ssh", ["-n", "arm"]),
-            ("down", ["-n", "arm"]),
         ):
             self.commands.reset_mock()
             with self.subTest(target=target, args=args), redirect_stderr(io.StringIO()) as stderr:
                 session.run(target, args)
                 self.commands.assert_called()
                 self.assertEqual(stderr.getvalue().count("make bootstrap"), 1, stderr.getvalue())
+        with redirect_stderr(io.StringIO()) as stderr, patch.object(session, "playbook", side_effect=self.simulate_teardown):
+            session.run("down", ["-n", "arm"])
+        self.assertEqual(stderr.getvalue().count("make bootstrap"), 1, stderr.getvalue())
+        self.assertIsNone(session.session_record("arm"))
+
+    def test_skipped_cleanup_cannot_report_success(self):
+        self.record("arm")
+        for selector in (["-n", "arm"], ["--all-sessions"]):
+            with self.subTest(selector=selector), self.assertRaisesRegex(session.SessionError, "arm"):
+                session.run("down", [*selector, "--", "--limit", "bench"])
+            self.assertEqual(session.session_names(), ["arm"])
+
+    def test_cleanup_preview_never_reports_removal(self):
+        self.record("arm")
+        for selector in (["-n", "arm"], ["--all-sessions"]):
+            with self.subTest(selector=selector), redirect_stdout(io.StringIO()) as stdout:
+                session.run("down", [*selector, "--", "--list-tasks"])
+                self.assertNotIn("Removed", stdout.getvalue())
+                self.assertEqual(session.session_names(), ["arm"])
+
+    def test_snapshot_workspace_is_private_and_removed_on_failure(self):
+        self.record("arm")
+        for target in ("up", "sync"):
+            with self.subTest(target=target), patch.object(session, "playbook", side_effect=subprocess.CalledProcessError(2, target)) as command:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    session.run(target, ["-n", "arm"])
+                self.assertFalse(Path(command.call_args.kwargs["bench_sync_workspace"]).exists())
 
     def test_bulk_cleanup_warns_once_with_outdated_bootstrap(self):
         self.record_bootstrap({"Id": "mahdibm-materials-bootstrap-v1"})
@@ -259,6 +285,10 @@ class SessionTests(unittest.TestCase):
             if name == "intel":
                 raise subprocess.CalledProcessError(2, "destroy")
             session.state_file(name).unlink()
+            folder = session.directory(name)
+            if folder.exists():
+                (folder / "ssh_config").unlink(missing_ok=True)
+                folder.rmdir()
 
     def test_corrupt_or_mismatched_state_blocks_teardown_and_unbootstrap(self):
         self.record("arm", session_name="intel")
