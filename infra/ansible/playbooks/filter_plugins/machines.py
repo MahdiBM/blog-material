@@ -184,7 +184,8 @@ def machine_name(name, palette):
 
 def launch_command(name, palette):
     command = palette.get("cyan")
-    prefix = highlight("  make up ARGS='--type ", command, bold=True)
+    family = name.split(".", 1)[0]
+    prefix = highlight(f"  make up ARGS='--name instance-{family} --type ", command, bold=True)
     suffix = highlight(" --hours 1 --market spot'", command, bold=True)
     return prefix + machine_name(name, palette) + suffix
 
@@ -265,7 +266,8 @@ def benchmark_machines(descriptions, zones, spot_prices, pricing, region, option
     palette = options["palette"]
     location = highlight(region, palette.get("cyan"), bold=True)
     help_command = highlight("./infra/list-machines.sh --help", palette.get("cyan"), bold=True)
-    lines = [f"{location} · {len(rows)} Linux types · USD/hour per instance · {help_command}"]
+    type_label = "type" if len(rows) == 1 else "types"
+    lines = [f"{location} · {len(rows)} Linux {type_label} · USD/hour per instance · {help_command}"]
     if trials:
         trial_price, trial = min(trials)
         offer = highlight(f"${bench_usd(trial_price)}/h", palette.get("green"))
@@ -278,6 +280,7 @@ def benchmark_machines(descriptions, zones, spot_prices, pricing, region, option
             lines.append(launch_command(metal, palette))
     else:
         lines.append("No matching instance type has full counters and both prices. You can broaden the filters or try again later.")
+    lines.extend(("", options["table_heading"]))
     lines.append(f"Interrupted = share of each type's Linux Spot Instances interrupted in {region} over the last 30 days (- = unavailable).")
     header = ("TYPE", "Arch", "Spot", "Interrupted", "PMU", "Processor", "vCPUs", "RAM GiB", "On-Demand")
     headings = format_row(header, cpu_width, {})
@@ -286,9 +289,86 @@ def benchmark_machines(descriptions, zones, spot_prices, pricing, region, option
     return "\n".join(lines)
 
 
+def bench_standard_usage(instances, pattern):
+    usage = {"spot": 0, "on-demand": 0}
+    if instances is None:
+        return dict.fromkeys(usage)
+    for instance in instances:
+        if instance["state"] not in ("running", "pending") or not re.match(pattern, instance["type"]):
+            continue
+        market = instance.get("market") or "on-demand"
+        if market in usage and usage[market] is not None:
+            cores, threads = instance.get("cores"), instance.get("threads")
+            if cores and threads:
+                usage[market] += cores * threads
+            else:
+                usage[market] = None
+    return usage
+
+
+def bench_session_table(sessions, instances, prices, now, palette, *, cost_heading):
+    states = {item["id"]: item["state"] for item in instances or []}
+    zones = {}
+    for session in sessions.values():
+        if session.get("market") == "spot" and session.get("availability_zone"):
+            zones.setdefault(session.get("instance_type"), set()).add(session["availability_zone"])
+    offers = bench_spot_offers(zones, prices)
+    rates = {(kind, offer["zone"]): Decimal(offer["price"]) for kind, entries in offers.items() for offer in entries}
+    rows = [("SESSION NAME", "TYPE", "MARKET", "ZONE", "STATE", "TIME LEFT", "EST./H", "MAX/H")]
+    estimated = maximum = Decimal(0)
+    missing_estimate = missing_maximum = False
+    for name, session in sessions.items():
+        kind, zone = session.get("instance_type", "-"), session.get("availability_zone", "-")
+        market = session.get("market", "-")
+        state = states.get(session.get("instance_id"), "unknown" if instances is None else "not found")
+        if not session.get("instance_id"):
+            state = "starting" if session.get("busy") else "incomplete"
+        if session.get("invalid"):
+            state = "invalid state"
+        estimate = limit = remaining = "-"
+        if state in ("running", "pending") and session.get("hourly_price_usd") and session.get("deadline_unix"):
+            seconds = int(session["deadline_unix"]) - now
+            hours, remainder = divmod(seconds, 3600)
+            remaining = f"{hours:02}:{remainder // 60:02}:{remainder % 60:02}" if seconds > 0 else "passed"
+            cap = Decimal(str(session["hourly_price_usd"]))
+            rate = rates.get((kind, zone)) if market == "spot" else cap
+            maximum += cap
+            limit = "$" + bench_usd(cap, maximum=True)
+            if rate is not None:
+                estimated += rate
+                estimate = "$" + bench_usd(rate)
+            else:
+                missing_estimate = True
+        elif state not in ("terminated", "stopped"):
+            missing_estimate = missing_maximum = True
+        rows.append((name, kind, market.title(), zone, state, remaining, estimate, limit))
+
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    lines = []
+    for index, row in enumerate(rows):
+        state_color = "green" if row[4] == "running" else "yellow"
+        styles = ("cyan", None, None, None, state_color, "red" if row[5] == "passed" else "yellow", "green", "yellow")
+        cells = []
+        for column, value in enumerate(row):
+            cell = value.rjust(widths[column]) if column >= 5 else value.ljust(widths[column])
+            cells.append(highlight(cell, palette.get(styles[column] if index else "cyan"), bold=index == 0))
+        lines.append("  ".join(cells))
+    if not sessions:
+        lines.append("No sessions recorded in this checkout. `make list-machines` shows available instance types.")
+    else:
+        total = "unavailable" if missing_estimate else "$" + bench_usd(estimated)
+        cap = "unavailable" if missing_maximum else "$" + bench_usd(maximum, maximum=True)
+        lines.extend(("", cost_heading))
+        lines.append(f"  Estimated {total} · Maximum {cap}")
+        lines.append("For details, run `make status ARGS='-n <name>'`.")
+    return "\n".join(lines)
+
+
 class FilterModule:
     def filters(self):
         return {
+            "bench_session_table": bench_session_table,
+            "bench_standard_usage": bench_standard_usage,
             "bench_machine_zones": bench_machine_zones,
             "bench_spot_offers": bench_spot_offers,
             "bench_usd": bench_usd,

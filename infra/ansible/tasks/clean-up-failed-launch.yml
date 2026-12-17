@@ -10,6 +10,12 @@
       vars:
         ansible_callback_diy_runner_on_failed_msg: ""
 
+    - name: clean-up-failed-launch | Check the AWS account and region before cleanup
+      ansible.builtin.import_tasks: check-aws-login.yml
+
+    - name: clean-up-failed-launch | Verify ownership before destroying resources
+      ansible.builtin.import_tasks: check-session-ownership.yml
+
     - name: clean-up-failed-launch | Destroy resources from the failed launch
       cloud.terraform.terraform:
         project_path: "{{ bench_terraform_dir }}"
@@ -50,7 +56,7 @@
         msg: |-
           {{ up_launch_error }}
           Could not verify cleanup: {{ bench_terraform_error }}
-          Run `make down` now.
+          Run `{{ 'down' | bench_command }}` now.
 
 - name: clean-up-failed-launch | Report the launch error
   ansible.builtin.fail:

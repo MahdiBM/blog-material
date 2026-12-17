@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import shlex
@@ -30,7 +31,9 @@ STYLES = {
 }
 
 
-def bench_palette(enabled, background):
+def bench_palette(enabled, background=None):
+    if enabled is None:
+        return PALETTE
     if not enabled or os.environ.get("NO_COLOR") or os.environ.get("TERM") == "dumb":
         return {}
     if background not in ("light", "dark"):
@@ -54,9 +57,37 @@ def terminal_palette():
 PALETTE = terminal_palette()
 
 
+SESSION_TARGETS = ("up", "extend", "down", "ssh", "sync", "status")
+OPTION_ALIASES = {
+    "name": "-n",
+    "type": "-t",
+    "hours": "-H",
+    "additional_hours": "-H",
+    "market": "-m",
+    "zone": "-z",
+    "ssh_ip": "-s",
+    "harden": "-S",
+}
+
+
+def option_position(options, name):
+    flag = "--" + name.replace("_", "-")
+    alias = OPTION_ALIASES.get(name)
+    for index, argument in enumerate(options):
+        if argument in (flag, alias):
+            return index, ""
+        if argument.startswith(flag + "="):
+            return index, flag + "="
+        if alias and argument.startswith(alias):
+            return index, alias + ("=" if argument.startswith(alias + "=") else "")
+    return None
+
+
 def bench_command(target, **changes):
     parameters = {}
+    original_arguments = None
     if os.environ.get("BENCH_MAKE_TARGET", target) == target:
+        original_arguments = os.environ.get("BENCH_MAKE_ARGS")
         overrides = shlex.shlex(os.environ.get("BENCH_MAKE_OVERRIDES", ""), posix=True)
         overrides.whitespace_split = True
         overrides.quotes = overrides.commenters = ""
@@ -65,21 +96,33 @@ def bench_command(target, **changes):
             parameters[key.removesuffix(":")] = value.replace("$$", "$")
         if "ARGS" not in parameters and os.environ.get("ARGS"):
             parameters["ARGS"] = os.environ["ARGS"].replace("$", "$$")
-    if changes:
-        options = shlex.split(parameters.get("ARGS", ""))
-        for name, value in changes.items():
-            flag = "--" + name.replace("_", "-")
-            end = options.index("--") if "--" in options else len(options)
-            for index in reversed(range(end)):
-                if options[index] == flag:
-                    options[index + 1] = str(value)
-                    break
-                if options[index].startswith(flag + "="):
-                    options[index] = f"{flag}={value}"
-                    break
-            else:
-                options[end:end] = [flag, str(value)]
-        parameters["ARGS"] = shlex.join(options)
+    session_name = os.environ.get("BENCH_SESSION_NAME") if target in SESSION_TARGETS else None
+    if changes or session_name or original_arguments is not None:
+        options = json.loads(original_arguments) if original_arguments is not None else shlex.split(parameters.get("ARGS", ""))
+        end = options.index("--") if "--" in options else len(options)
+        project_args, passthrough = options[:end], options[end:]
+        if session_name and not any(option_position(project_args, key) for key in ("name", "session_name")):
+            changes = {"name": session_name, **changes}
+        if changes:
+            if target == "down" and "name" in changes and "--all-sessions" in project_args:
+                project_args.remove("--all-sessions")
+            for name, value in changes.items():
+                if name == "harden" and "--no-harden" in project_args:
+                    project_args[project_args.index("--no-harden")] = "--harden"
+                match = option_position(project_args, name)
+                if match is None:
+                    project_args.extend(("--" + name.replace("_", "-"), str(value)))
+                    continue
+                index, prefix = match
+                if prefix:
+                    project_args[index] = f"{prefix}{value}"
+                elif name == "harden" and (index + 1 == len(project_args) or project_args[index + 1].startswith("-")):
+                    project_args.insert(index + 1, str(value))
+                else:
+                    project_args[index + 1] = str(value)
+        if changes or (original_arguments is not None and options and "ARGS" not in parameters):
+            args = shlex.join(project_args + passthrough)
+            parameters["ARGS"] = args.replace("$", "$$") if original_arguments is not None else args
     arguments = [f"{shlex.quote(key)}={shlex.quote(str(value))}" for key, value in parameters.items()]
     return " ".join(["make", target, *arguments])
 
@@ -89,6 +132,10 @@ def bench_color(text, role):
     if not color or not text:
         return text
     return f"\033[1;{color}m{text}\033[0m"
+
+
+def bench_heading(title):
+    return bench_color(f"── {title} ".ljust(60, "─"), "value")
 
 
 def bench_ssh_ranges(text):
@@ -119,6 +166,7 @@ class FilterModule:
         return {
             "bench_color": bench_color,
             "bench_command": bench_command,
+            "bench_heading": bench_heading,
             "bench_message": bench_message,
             "bench_palette": bench_palette,
             "bench_ssh_ranges": bench_ssh_ranges,

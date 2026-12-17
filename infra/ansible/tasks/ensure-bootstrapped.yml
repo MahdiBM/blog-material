@@ -1,9 +1,20 @@
 ---
+- name: ensure-bootstrapped | Check the account that owns the shared resources
+  ansible.builtin.import_tasks: check-bootstrap-account.yml
+
 - name: ensure-bootstrapped | Check the once-per-account setup
   vars:
     up_alerts_topic_arn: "arn:aws:sns:{{ bench_region }}:{{ bench_account_id }}:{{ bench_alerts_topic_name }}"
-    up_spot_interruption_rule_arn: "arn:aws:events:{{ bench_region }}:{{ bench_account_id }}:rule/{{ bench_spot_interruption_rule_name }}"
-    up_alerts_attributes: "{{ (up_alerts_topic.stdout | from_json).Attributes }}"
+    up_spot_interruption_rule_prefix: "arn:aws:events:{{ bench_region }}:{{ bench_account_id }}:rule/{{ bench_project }}-spot-"
+    up_schedule_errors_alarm_prefix: "arn:aws:cloudwatch:{{ bench_region }}:{{ bench_account_id }}:alarm:{{ bench_project }}-schedule-errors"
+    up_alerts_sources:
+      - sid: SpotInterruptions
+        service: events.amazonaws.com
+        arns: ["{{ up_spot_interruption_rule_prefix }}interruptions", "{{ up_spot_interruption_rule_prefix }}session-*"]
+      - sid: CloudWatchAlarms
+        service: cloudwatch.amazonaws.com
+        arns: ["{{ up_schedule_errors_alarm_prefix }}", "{{ up_schedule_errors_alarm_prefix }}-*"]
+    up_alerts_attributes: "{{ (up_alerts_topic.stdout | from_json).Attributes if up_alerts_topic.rc == 0 else {} }}"
   block:
     - name: ensure-bootstrapped | Read the alerts topic
       ansible.builtin.command:
@@ -27,21 +38,14 @@
       ansible.builtin.assert:
         that:
           - up_alerts_topic.rc == 0
-          - up_spot_events.get('Effect') == 'Allow'
-          - "'SNS:Publish' in [up_spot_events.get('Action')] | flatten"
-          - up_alerts_topic_arn in [up_spot_events.get('Resource')] | flatten
-          - "'events.amazonaws.com' in [up_spot_events.get('Principal', {}).get('Service')] | flatten"
-          - "[up_spot_event_source_arns] | flatten == [up_spot_interruption_rule_arn]"
+          - up_alerts_policy.Id | default('') == lookup('ansible.builtin.file', bench_terraform_dir ~ '/bootstrap/policy-id.txt') | trim
+          - up_alerts_policy | bench_alerts_policy_matches(up_alerts_topic_arn, bench_account_id, up_alerts_sources)
         fail_msg: >-
           The once-per-account setup is missing or outdated in region '{{ bench_region }}'.
           Run `make bootstrap` (infra/README.md). If it was done in another region, set that region in the AWS profile.
         quiet: true
       vars:
         up_alerts_policy: "{{ up_alerts_attributes.Policy | default('{}') | from_json }}"
-        up_spot_events: >-
-          {{ up_alerts_policy.Statement | default([])
-          | selectattr('Sid', 'defined') | selectattr('Sid', 'equalto', 'SpotInterruptions') | first | default({}) }}
-        up_spot_event_source_arns: "{{ up_spot_events.get('Condition', {}).get('ArnEquals', {}).get('aws:SourceArn') }}"
 
     - name: ensure-bootstrapped | Read the confirmed email subscriptions
       ansible.builtin.command:
@@ -57,6 +61,8 @@
           - json
           - --profile
           - "{{ bench_aws_profile }}"
+          - --region
+          - "{{ bench_region }}"
       register: up_confirmed_emails
       changed_when: false
       failed_when: false

@@ -13,6 +13,15 @@ resource "aws_cloudwatch_event_rule" "spot_interruptions" {
   })
 }
 
+locals {
+  legacy_spot_interruption_template = <<-EOT
+    "AWS is reclaiming Spot Instance <instance> (<action>)."
+    "Copy results off the instance now, then run `make down`."
+    "Region: <region>"
+    "Time: <time>"
+  EOT
+}
+
 resource "aws_cloudwatch_event_target" "spot_interruptions" {
   count = length(aws_cloudwatch_event_rule.spot_interruptions)
 
@@ -27,9 +36,10 @@ resource "aws_cloudwatch_event_target" "spot_interruptions" {
       time     = "$.time"
     }
 
-    input_template = <<-EOT
-      "AWS is reclaiming Spot Instance <instance> (<action>)."
-      "Copy results off the instance now, then run `make down`."
+    input_template = local.legacy_session ? local.legacy_spot_interruption_template : <<-EOT
+      "AWS is reclaiming Spot Instance <instance> (<action>) for session ${terraform.workspace}."
+      "Run `${local.session_status}` and confirm the instance ID in this notice before acting."
+      "Copy results off the instance now, then run `${local.session_down}`."
       "Region: <region>"
       "Time: <time>"
     EOT
@@ -38,9 +48,12 @@ resource "aws_cloudwatch_event_target" "spot_interruptions" {
 
 resource "aws_cloudwatch_metric_alarm" "schedule_errors" {
   alarm_name = module.constants.schedule_errors_alarm_name
-  alarm_description = join(" ", [
+  alarm_description = join(" ", local.legacy_session ? [
     "A schedule in the ${module.constants.schedule_group_name} group failed: the terminate call at the deadline or the ${module.constants.warning_minutes}-minute warning.",
     "Run `make status` to check the instance and `make down` to clean up the session.",
+    ] : [
+    "A schedule for session ${terraform.workspace}, instance ${aws_instance.bench.id}, failed: the terminate call at the deadline or the ${module.constants.warning_minutes}-minute warning.",
+    "Run `${local.session_status}` and confirm the instance ID in this notice before running `${local.session_down}`.",
   ])
   namespace           = "AWS/Scheduler"
   metric_name         = "TargetErrorCount"
@@ -53,6 +66,6 @@ resource "aws_cloudwatch_metric_alarm" "schedule_errors" {
   alarm_actions       = [module.constants.alerts_topic_arn]
 
   dimensions = {
-    ScheduleGroup = module.constants.schedule_group_name
+    ScheduleGroup = local.schedule_group_name
   }
 }

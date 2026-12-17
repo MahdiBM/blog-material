@@ -57,7 +57,7 @@
         msg: |-
           Could not update SSH access. The existing instance was kept.
           {{ bench_terraform_error }}
-          Check `make status`, then retry `{{ 'up' | bench_command }}` or run `make down`.
+          Check `make status`, then retry `{{ 'up' | bench_command }}` or run `{{ 'down' | bench_command }}`.
   always:
     - name: update-ssh-access | Remove the temporary plan and variables
       ansible.builtin.file:

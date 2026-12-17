@@ -53,7 +53,7 @@ run "spot" {
   command = plan
   variables { market = "spot" }
   assert {
-    condition     = startswith(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "Spot Instance ${aws_instance.bench.id}")
+    condition     = strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "Spot Instance ${aws_instance.bench.id}")
     error_message = "The deadline warning must identify the Spot Instance."
   }
   assert {
@@ -73,7 +73,7 @@ run "spot" {
       aws_scheduler_schedule.terminate.schedule_expression == "at(2030-01-01T01:00:00)" &&
       aws_scheduler_schedule.warning.schedule_expression == "at(2030-01-01T00:45:00)" &&
       strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, var.alert_cost_summary) &&
-      strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "make extend ARGS='--additional-hours 1'") &&
+      strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "--additional-hours 1") &&
       strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "make down")
     )
     error_message = "The 15-minute warning must include the estimate and explain how to extend or end the session."
@@ -85,12 +85,62 @@ run "spot" {
     )
     error_message = "Spot Instance interruption notices and schedule errors must be scoped to the benchmark session."
   }
+  assert {
+    condition = (
+      output.session_name == terraform.workspace &&
+      module.constants.tags.session.Project == "mahdibm-materials" &&
+      module.constants.tags.session["mahdibm-materials-costs"] == "session" &&
+      aws_scheduler_schedule.terminate.group_name == aws_scheduler_schedule.warning.group_name &&
+      aws_scheduler_schedule.terminate.group_name == aws_cloudwatch_metric_alarm.schedule_errors.dimensions.ScheduleGroup
+    )
+    error_message = "The workspace must identify the session, and both schedules and the alarm must use the same group."
+  }
+  assert {
+    condition = terraform.workspace == "default" ? (
+      length(aws_scheduler_schedule_group.session) == 0 &&
+      aws_scheduler_schedule.terminate.group_name == "mahdibm-materials" &&
+      aws_cloudwatch_event_rule.spot_interruptions[0].name == "mahdibm-materials-spot-interruptions" &&
+      aws_cloudwatch_metric_alarm.schedule_errors.alarm_name == "mahdibm-materials-schedule-errors" &&
+      aws_key_pair.session.key_name == "mahdibm-materials" &&
+      aws_security_group.ssh.name == "mahdibm-materials-ssh" &&
+      aws_instance.bench.tags.Name == "mahdibm-materials" &&
+      !contains(keys(module.constants.tags.session), "mahdibm-materials-session-costs")
+      ) : (
+      one(aws_scheduler_schedule_group.session).name == "mahdibm-materials-session-${terraform.workspace}" &&
+      aws_scheduler_schedule.terminate.group_name == one(aws_scheduler_schedule_group.session).name &&
+      aws_cloudwatch_event_rule.spot_interruptions[0].name == "mahdibm-materials-spot-session-${terraform.workspace}" &&
+      aws_cloudwatch_metric_alarm.schedule_errors.alarm_name == "mahdibm-materials-schedule-errors-${terraform.workspace}" &&
+      aws_key_pair.session.key_name == "mahdibm-materials-${terraform.workspace}" &&
+      aws_security_group.ssh.name == "mahdibm-materials-ssh-${terraform.workspace}" &&
+      aws_instance.bench.tags.Name == "mahdibm-materials-${terraform.workspace}" &&
+      module.constants.tags.session["mahdibm-materials-session-costs"] == terraform.workspace
+    )
+    error_message = "Named sessions must have independent resource names and tags. The legacy session must retain its original names and tags."
+  }
+  assert {
+    condition = terraform.workspace == "default" ? (
+      startswith(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "Spot Instance ${aws_instance.bench.id}") &&
+      strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "make extend ARGS='--additional-hours 1'") &&
+      strcontains(one(aws_cloudwatch_event_target.spot_interruptions[0].input_transformer).input_template, "`make down`")
+      ) : (
+      alltrue([
+        for message in [
+          jsondecode(aws_scheduler_schedule.warning.target[0].input).Message,
+          aws_cloudwatch_metric_alarm.schedule_errors.alarm_description,
+          one(aws_cloudwatch_event_target.spot_interruptions[0].input_transformer).input_template,
+        ] : strcontains(message, "--name ${terraform.workspace}") && strcontains(message, "confirm the instance ID in this notice")
+      ]) &&
+      strcontains(aws_cloudwatch_metric_alarm.schedule_errors.alarm_description, aws_instance.bench.id) &&
+      strcontains(one(aws_cloudwatch_event_target.spot_interruptions[0].input_transformer).input_template, "<instance>")
+    )
+    error_message = "Named alerts must identify the instance and direct the operator to verify its ID before acting. Legacy alerts must preserve their commands."
+  }
 }
 run "on_demand" {
   command = plan
   variables { market = "on-demand" }
   assert {
-    condition     = startswith(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "On-Demand Instance ${aws_instance.bench.id}")
+    condition     = strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "On-Demand Instance ${aws_instance.bench.id}")
     error_message = "The deadline warning must identify the On-Demand Instance."
   }
   assert {

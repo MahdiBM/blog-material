@@ -75,6 +75,7 @@
       vars:
         machines_spot: "{{ machines_spot_result.stdout if machines_spot_result.rc == 0 else '[]' }}"
         machines_options:
+          table_heading: "{{ 'INSTANCE TYPES' | bench_heading }}"
           palette: >-
             {{ (lookup('ansible.builtin.env', 'MACHINES_COLOR') == 'true')
                | bench_palette(lookup('ansible.builtin.env', 'MACHINES_BACKGROUND')) }}

@@ -18,16 +18,16 @@ Compare Linux EC2 instance types in the AWS profile's region, cheapest Spot pric
 Interrupted shows the share of Linux Spot Instances of each type that AWS interrupted
 in that region over the last 30 days. A dash means no data.
 
-  ${cyan}--min-gen N${reset}          Minimum EC2 generation (7 includes c7g, m7i, c8a, ...)
-  ${cyan}--max-gen N${reset}          Maximum EC2 generation, inclusive
-  ${cyan}--min-cpu N${reset}          Minimum number of vCPUs, inclusive
-  ${cyan}--max-cpu N${reset}          Maximum number of vCPUs, inclusive
-  ${cyan}--family PREFIXES${reset}    Comma-separated family prefixes, e.g. c,m or c7g,m8g
-  ${cyan}--arch ARCH${reset}          arm64 or x86_64
-  ${cyan}--bare-metal${reset}         Only bare-metal instances
-  ${cyan}--pmu${reset}                Only instances with full CPU performance counters
-  ${cyan}--no-pager${reset}           Print directly to the terminal
-  ${cyan}-h, --help${reset}           Show this help
+  ${cyan}-g, --min-gen N${reset}          Minimum EC2 generation (7 includes c7g, m7i, c8a, ...)
+  ${cyan}-G, --max-gen N${reset}          Maximum EC2 generation, inclusive
+  ${cyan}-c, --min-cpu N${reset}          Minimum number of vCPUs, inclusive
+  ${cyan}-C, --max-cpu N${reset}          Maximum number of vCPUs, inclusive
+  ${cyan}-f, --family PREFIXES${reset}    Comma-separated family prefixes, e.g. c,m or c7g,m8g
+  ${cyan}-a, --arch ARCH${reset}          arm64 or x86_64
+  ${cyan}-b, --bare-metal${reset}         Only bare-metal instances
+  ${cyan}-p, --pmu${reset}                Only instances with full CPU performance counters
+  ${cyan}-P, --no-pager${reset}           Print directly to the terminal
+  ${cyan}-h, --help${reset}               Show this help
 
 NO_COLOR=1 disables terminal colors.
 
@@ -98,29 +98,29 @@ while (( $# )); do
       ;;
   esac
   case "$1" in
-    --min-gen|--max-gen|--min-cpu|--max-cpu)
+    -g|--min-gen|-G|--max-gen|-c|--min-cpu|-C|--max-cpu)
       [[ ${2-} =~ ^[1-9][0-9]*$ ]] || fatal "$1 requires a positive integer"
       case "$1" in
-        --min-gen) MACHINES_MIN_GEN=$2 ;;
-        --max-gen) MACHINES_MAX_GEN=$2 ;;
-        --min-cpu) MACHINES_MIN_CPU=$2 ;;
-        --max-cpu) MACHINES_MAX_CPU=$2 ;;
+        -g|--min-gen) MACHINES_MIN_GEN=$2 ;;
+        -G|--max-gen) MACHINES_MAX_GEN=$2 ;;
+        -c|--min-cpu) MACHINES_MIN_CPU=$2 ;;
+        -C|--max-cpu) MACHINES_MAX_CPU=$2 ;;
       esac
       shift 2
       ;;
-    --family)
+    -f|--family)
       [[ ${2-} =~ ^[a-z][a-z0-9-]*(,[a-z][a-z0-9-]*)*$ ]] || fatal '--family expects prefixes like c,m'
       MACHINES_FAMILY=$2
       shift 2
       ;;
-    --arch)
+    -a|--arch)
       [[ ${2-} == arm64 || ${2-} == x86_64 ]] || fatal '--arch expects arm64 or x86_64'
       MACHINES_ARCH=$2
       shift 2
       ;;
-    --bare-metal) MACHINES_BARE_METAL=true; shift ;;
-    --pmu) MACHINES_PMU=true; shift ;;
-    --no-pager) use_pager=false; shift ;;
+    -b|--bare-metal) MACHINES_BARE_METAL=true; shift ;;
+    -p|--pmu) MACHINES_PMU=true; shift ;;
+    -P|--no-pager) use_pager=false; shift ;;
     -h|--help) usage; exit 0 ;;
     *) fatal "unknown option '$1'" ;;
   esac

@@ -11,12 +11,21 @@
       GIT_INDEX_FILE: "{{ sync_index_file }}"
 
   tasks:
+    - name: Read the selected session for a standalone sync
+      ansible.builtin.include_tasks: ../tasks/read-session.yml
+      when: bench_session_outputs is not defined
+
     - name: Require a session
       ansible.builtin.assert:
         that:
           - groups['benchmark'] | length == 1
+          - hostvars[groups['benchmark'] | first].ansible_host == bench_session_outputs.public_ip
         fail_msg: "No benchmark instance in the local inventory. Run `make status` to check the session before syncing."
         quiet: true
+      vars:
+        ansible_callback_diy_playbook_on_task_start_msg: |-
+
+          {{ 'CHECKOUT SYNC' | bench_heading }}
 
     - name: Remove the previous snapshot index
       ansible.builtin.file:
@@ -41,7 +50,9 @@
           - --all
           - --
           - .
-          - ":(exclude,glob){{ bench_session_dir_in_repository | replace('.', '[.]') }}/**"
+          - ":(exclude,glob)infra/[.]session*/**"
+          - ":(exclude,glob)infra/terraform/**/terraform.tfstate*"
+          - ":(exclude,glob)infra/terraform/terraform.tfstate.d/**"
         chdir: "{{ bench_repository_dir }}"
       environment: "{{ sync_git_environment }}"
       changed_when: true
@@ -176,7 +187,8 @@
           - snapshot_files is string
           - sync_pending_fingerprints is mapping
           - sync_manifest_paths | map('split', '/') | flatten | intersect(['', '.', '..', '.git']) | length == 0
-          - sync_manifest_paths | select('match', '^' ~ (bench_session_dir_in_repository | regex_escape) ~ '(/|$)') | length == 0
+          - sync_manifest_paths | select('match', '^infra/[.]sessions?(/|$)') | length == 0
+          - sync_manifest_paths | select('match', '^infra/terraform/(.*/)?terraform[.]tfstate([./]|$)') | length == 0
           - snapshot_commit is defined
           - snapshot_commit is string
           - snapshot_commit is match('^[0-9a-f]{40}$')

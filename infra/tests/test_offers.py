@@ -51,7 +51,7 @@ class SpotOfferTests(unittest.TestCase):
             {"type": "m8g.metal", "zone": "az-b", "price": "0.25"},
         ])
         options = dict.fromkeys(("family", "min_gen", "max_gen", "min_cpu", "max_cpu", "arch", "pmu"), "")
-        options.update(bare_metal=True, palette={})
+        options.update(bare_metal=True, palette={}, table_heading=terminal.bench_heading("INSTANCE TYPES"))
         on_demand = dict.fromkeys(names, (Decimal("1"), "CPU"))
 
         with patch.object(machines, "on_demand_products", return_value=on_demand), patch.object(
@@ -64,7 +64,10 @@ class SpotOfferTests(unittest.TestCase):
         self.assertIn("You can broaden the filters", without_spot)
         self.assertNotIn("make up", without_spot)
         self.assertIn("make list-machines ARGS=--help", no_match)
+        self.assertNotIn("── INSTANCE TYPES", no_match)
+        self.assertLess(table.index("make up"), table.index("── INSTANCE TYPES"))
+        self.assertLess(table.index("── INSTANCE TYPES"), table.index("Interrupted ="))
 
         self.assertIn("Cheapest Spot Instance with full CPU counters ($0.2500/h)", table)
-        self.assertIn("make up ARGS='--type m8g.metal --hours 1 --market spot'", table)
+        self.assertIn("make up ARGS='--name instance-m8g --type m8g.metal --hours 1 --market spot'", table)
         self.assertRegex(table, r"c8g\.metal\s+arm64\s+-\s+-\s+full")

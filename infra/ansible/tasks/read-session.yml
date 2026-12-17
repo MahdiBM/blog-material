@@ -1,7 +1,7 @@
 ---
 - name: read-session | Check for the session's Terraform state
   ansible.builtin.stat:
-    path: "{{ bench_terraform_dir }}/terraform.tfstate"
+    path: "{{ bench_state_file_path }}"
   register: bench_state_file
 
 - name: read-session | List the session's Terraform resources
@@ -19,7 +19,9 @@
   cloud.terraform.terraform_output:
     project_path: "{{ bench_terraform_dir }}"
   register: bench_state_outputs
-  when: bench_state_file.stat.exists and bench_state_resources.stdout_lines | length > 0
+  when:
+    - bench_state_file.stat.exists
+    - bench_state_resources.stdout_lines | reject('match', '^(?:module[.][^.]+[.])*data[.]') | list | length > 0
 
 - name: read-session | Record the session
   ansible.builtin.set_fact:
@@ -27,3 +29,11 @@
     bench_session_outputs: >-
       {{ dict(bench_state_outputs.outputs.keys() | zip(bench_state_outputs.outputs.values() | map(attribute='value')))
          if bench_state_outputs is not skipped else {} }}
+
+- name: read-session | Verify the Terraform workspace and session name
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.env', 'TF_WORKSPACE') | default('default', true) == bench_session_name
+      - bench_session_outputs.session_name | default(bench_session_name) == bench_session_name
+    fail_msg: "The selected session and its Terraform state disagree. Check `make status` before continuing."
+    quiet: true

@@ -21,7 +21,6 @@ bench_standard_instance_pattern: '^(?:[acdhimrtz]|im|is)[0-9]'
 bench_spot_service_linked_role: AWSServiceRoleForEC2Spot
 bench_create_spot_role: make aws ARGS='iam create-service-linked-role --aws-service-name spot.amazonaws.com'
 bench_alerts_topic_name: "{{ bench_project }}-alerts"
-bench_spot_interruption_rule_name: "{{ bench_project }}-spot-interruptions"
 bench_login_min_minutes: 30
 bench_recommended_instance_types:
   c8g.xlarge: arm64, Graviton4
@@ -37,8 +36,12 @@ bench_recommended_instance_types:
 bench_infra_dir: "{{ playbook_dir | dirname | dirname }}"
 bench_repository_dir: "{{ bench_infra_dir | dirname }}"
 bench_terraform_dir: "{{ bench_infra_dir }}/terraform"
-bench_session_dir: "{{ bench_infra_dir }}/.session"
-bench_session_dir_in_repository: infra/.session
+bench_session_name: "{{ lookup('ansible.builtin.env', 'BENCH_SESSION_NAME') | default('default', true) }}"
+bench_legacy_session: "{{ bench_session_name == 'default' }}"
+bench_session_tag_key: "{{ bench_project }}-session-costs"
+bench_schedule_group_name: "{{ bench_project if bench_legacy_session else bench_project ~ '-session-' ~ bench_session_name }}"
+bench_session_dir: "{{ bench_infra_dir }}/{{ '.session' if bench_legacy_session else '.sessions/' ~ bench_session_name }}"
+bench_state_file_path: "{{ bench_terraform_dir }}/{{ '' if bench_legacy_session else 'terraform.tfstate.d/' ~ bench_session_name ~ '/' }}terraform.tfstate"
 bench_tfvars_file: "{{ bench_session_dir }}/terraform.tfvars.json"
 bench_extend_tfvars_file: "{{ bench_session_dir }}/extend.tfvars.json"
 bench_ssh_tfvars_file: "{{ bench_session_dir }}/ssh.tfvars.json"
@@ -63,12 +66,4 @@ bench_terraform_error: >-
 bench_instance_states: [pending, running, shutting-down, stopping, stopped]
 bench_volume_states: [creating, available, in-use]
 bench_tag_filter: "Name=tag:{{ bench_tag_key }},Values={{ bench_project }}"
-bench_has_leftovers: >-
-  {{ bench_leftover_instances.stdout | from_json | length > 0 or
-     bench_leftover_volumes.stdout | from_json | length > 0 or
-     bench_leftover_schedules.stdout | from_json | length > 0 }}
-bench_leftover_summary: |-
-  Instances tagged {{ bench_tag_key }}={{ bench_project }}: {{ bench_leftover_instances.stdout | from_json or 'none' }}
-  Volumes tagged {{ bench_tag_key }}={{ bench_project }}: {{ bench_leftover_volumes.stdout | from_json or 'none' }}
-  Schedules in the group '{{ bench_project }}': {{ bench_leftover_schedules.stdout | from_json or 'none' }}
 bench_time_left: "{{ bench_seconds_left | bench_display_time_left }}"

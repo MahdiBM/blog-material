@@ -18,6 +18,10 @@ output "cost_allocation_tag_key" {
   value = local.cost_allocation_tag_key
 }
 
+output "session_name_tag_key" {
+  value = local.session_name_tag_key
+}
+
 output "cost_allocation_tag_values" {
   value = local.cost_allocation_tag_values
 }
@@ -34,8 +38,11 @@ output "schedule_errors_alarm_name" {
   value = local.schedule_errors_alarm_name
 }
 
-output "schedule_errors_alarm_arn" {
-  value = "arn:aws:cloudwatch:${var.region}:${var.account_id}:alarm:${local.schedule_errors_alarm_name}"
+output "schedule_errors_alarm_source_arns" {
+  value = [
+    "arn:aws:cloudwatch:${var.region}:${var.account_id}:alarm:${local.legacy_schedule_errors_alarm_name}",
+    "arn:aws:cloudwatch:${var.region}:${var.account_id}:alarm:${local.schedule_errors_alarm_prefix}*",
+  ]
 }
 
 output "budget_name" {
@@ -98,14 +105,17 @@ output "alerts_topic_arn" {
   value = "arn:aws:sns:${var.region}:${var.account_id}:${local.alerts_topic_name}"
 }
 
-output "spot_interruption_rule_arn" {
-  value = "arn:aws:events:${var.region}:${var.account_id}:rule/${local.spot_interruption_rule_name}"
+output "spot_interruption_rule_source_arns" {
+  value = [
+    "arn:aws:events:${var.region}:${var.account_id}:rule/${local.legacy_spot_interruption_rule_name}",
+    "arn:aws:events:${var.region}:${var.account_id}:rule/${local.spot_interruption_rule_prefix}*",
+  ]
 }
 
 output "scheduler_role_arn" {
   value = "arn:aws:iam::${var.account_id}:role/${local.scheduler_role_name}"
 }
 
-output "schedule_group_arn" {
-  value = "arn:aws:scheduler:${var.region}:${var.account_id}:schedule-group/${local.schedule_group_name}"
+output "named_schedule_group_source_arn" {
+  value = "arn:aws:scheduler:${var.region}:${var.account_id}:schedule-group/${local.schedule_group_prefix}*"
 }

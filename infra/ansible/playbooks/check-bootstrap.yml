@@ -8,34 +8,42 @@
     - name: Check the AWS login and region
       ansible.builtin.import_tasks: ../tasks/read-aws-profile.yml
 
+    - name: Check the account that owns the shared resources
+      ansible.builtin.import_tasks: ../tasks/check-bootstrap-account.yml
+
     - name: Require the default VPC before bootstrapping
       ansible.builtin.import_tasks: ../tasks/require-default-vpc.yml
       when: bootstrap_action == 'bootstrap'
 
-    - name: Protect active sessions before removing the shared resources
+    - name: Check the project's AWS session resources
+      ansible.builtin.import_tasks: ../tasks/list-leftovers.yml
+      vars:
+        leftovers_instance_states: "{{ bench_instance_states }}"
+        leftovers_project_wide: true
+        leftovers_retries: 0
+      when: bootstrap_action in ['unbootstrap', 'check-sessions']
+
+    - name: Require the sessions to be gone before deleting the shared resources
+      ansible.builtin.assert:
+        that:
+          - not bench_has_leftovers
+        fail_msg: |-
+          Session resources remain in {{ bench_region }}. Run `make down ARGS='--all-sessions'` first.
+          {{ bench_leftover_summary }}
+        quiet: true
       when: bootstrap_action == 'unbootstrap'
-      block:
-        - name: Read the session's Terraform state
-          ansible.builtin.import_tasks: ../tasks/read-session.yml
 
-        - name: Require an empty session state
-          ansible.builtin.assert:
-            that:
-              - not bench_session_exists
-            fail_msg: The Terraform state still contains session resources. Run `make down` first.
-            quiet: true
-
-        - name: Check AWS for remaining session resources
-          ansible.builtin.import_tasks: ../tasks/list-leftovers.yml
-          vars:
-            leftovers_instance_states: "{{ bench_instance_states }}"
-            leftovers_retries: 0
-
-        - name: Require the session to be gone before deleting its scheduler
-          ansible.builtin.assert:
-            that:
-              - not bench_has_leftovers
-            fail_msg: |-
-              Session resources remain in {{ bench_region }}. Run `make down` first.
-              {{ bench_leftover_summary }}
-            quiet: true
+    - name: Require every AWS session to have a local record before bulk teardown
+      ansible.builtin.assert:
+        that:
+          - bootstrap_unknown_sessions | length == 0
+        fail_msg: |-
+          AWS resources have no local session record in this checkout in {{ bench_region }}:
+          {{ bootstrap_unknown_sessions | join(', ') }}
+          Run `make down ARGS='--all-sessions'` from the checkout that owns them.
+        quiet: true
+      vars:
+        bootstrap_unknown_sessions: >-
+          {{ (bench_remaining_instances + bench_remaining_tagged) | bench_unknown_sessions(bench_remaining_volumes, bench_remaining_schedules,
+             bench_remaining_groups, bench_known_session_names, bench_project, bench_session_tag_key) }}
+      when: bootstrap_action == 'check-sessions'

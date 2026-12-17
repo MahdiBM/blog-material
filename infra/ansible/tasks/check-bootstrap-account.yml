@@ -1,0 +1,19 @@
+---
+- name: check-bootstrap-account | Read the account and region saved in the bootstrap state
+  ansible.builtin.set_fact:
+    bootstrap_target: >-
+      {{ lookup('ansible.builtin.file', bench_terraform_dir ~ '/bootstrap/terraform.tfstate', errors='ignore')
+         | default('{}', true) | bench_bootstrap_target }}
+  no_log: true
+
+- name: check-bootstrap-account | Require the shared resources to belong to the selected AWS account and region
+  ansible.builtin.assert:
+    that:
+      - bootstrap_target.account | default('unknown') == bench_account_id
+      - bootstrap_target.region | default('unknown') == bench_region
+    fail_msg: >-
+      The shared resources belong to AWS account {{ bootstrap_target.account | default('unknown') }}
+      in {{ bootstrap_target.region | default('an unknown region') }}.
+      Check the account and region in the '{{ bench_aws_profile }}' profile before retrying.
+    quiet: true
+  when: bootstrap_target.managed

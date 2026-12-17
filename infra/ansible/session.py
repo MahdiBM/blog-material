@@ -1,49 +1,335 @@
-import argparse
+import fcntl
 import json
 import os
+import re
+import shlex
+import subprocess
 import sys
+from contextlib import contextmanager
+from pathlib import Path
+
+if __package__:
+    from .options import parse_options, resume_arguments, valid_session_name
+else:
+    from options import parse_options, resume_arguments, valid_session_name
 
 
-def main():
-    target, *arguments = sys.argv[1:]
-    parser = argparse.ArgumentParser(
-        prog=f"make {target}",
-        usage="%(prog)s ARGS='[options]'",
-        allow_abbrev=False,
-        argument_default=argparse.SUPPRESS,
-        epilog="Other arguments and everything after -- pass through to ansible-playbook.",
-    )
-    if target == "up":
-        parser.add_argument("--type", help="EC2 instance type, required for a new instance")
-        parser.add_argument("--hours", help="session length in hours (1–12, default 2)")
-        parser.add_argument("--market", choices=("spot", "on-demand"), help="Spot Instance (default) or On-Demand Instance")
-        parser.add_argument("--zone", help="availability zone, e.g. us-east-2b")
-        parser.add_argument("--ssh-ip", metavar="RANGES", help="self-ip or comma-separated CIDRs")
-        parser.add_argument(
-            "--harden", nargs="?", const="yes", type=str.lower, choices=("yes", "no", "true", "false"),
-            help="apply OS and SSH hardening (case-insensitive, off by default)",
+INFRA = Path(__file__).resolve().parent.parent
+TERRAFORM = INFRA / "terraform"
+SESSIONS = INFRA / ".sessions"
+WORKSPACES = TERRAFORM / "terraform.tfstate.d"
+LOCKS = SESSIONS / ".locks"
+SHARED_PLAYBOOKS = {"prepare-for-bootstrap", "check-quota", "list-machine-prices", "check-bootstrap", "overview"}
+
+
+class SessionError(Exception):
+    pass
+
+
+def report(message, *, warning=False):
+    prefix = "Warning:" if warning else "✗"
+    if sys.stderr.isatty() and os.environ.get("TERM", "dumb") != "dumb" and not os.environ.get("NO_COLOR"):
+        color = "33" if warning else "31"
+        prefix = f"\033[1;{color}m{prefix}\033[0m"
+        message = re.sub(r"`[^`\n]+`", "\033[1;36m" + r"\g<0>" + "\033[0m", message)
+    print(f"{prefix} {message}", file=sys.stderr)
+
+
+def directory(name):
+    return INFRA / ".session" if name == "default" else SESSIONS / name
+
+
+def state_file(name):
+    return (TERRAFORM if name == "default" else WORKSPACES / name) / "terraform.tfstate"
+
+
+def session_record(name):
+    state = state_file(name)
+    folder = directory(name)
+    if any(path.is_symlink() for path in (SESSIONS, WORKSPACES, folder, state.parent, state)):
+        raise SessionError(f"Cannot verify session `{name}`. Its directory or state is a symbolic link.")
+    if not state.exists():
+        return {} if folder.exists() else None
+    try:
+        data = json.loads(state.read_bytes())
+        if data["version"] != 4:
+            raise ValueError
+        if not any(resource["mode"] == "managed" and resource["instances"] for resource in data["resources"]):
+            return {} if folder.exists() else None
+        outputs = data["outputs"]
+        record = {
+            key: outputs[key]["value"]
+            for key in ("session_name", "account_id", "region", "instance_id", "instance_type", "market",
+                        "availability_zone", "deadline_unix", "hourly_price_usd")
+            if key in outputs
+        }
+    except (KeyError, ValueError, TypeError, OSError) as error:
+        raise SessionError(f"Cannot read the Terraform state for `{name}` at {state}. Restore it before continuing.") from error
+    if record.get("session_name", "default" if "instance_id" in record else name) != name:
+        raise SessionError(f"The Terraform state in `{name}` belongs to another session. Check {state}.")
+    return record
+
+
+@contextmanager
+def lock(key, *, shared=False, wait=False):
+    if SESSIONS.is_symlink() or LOCKS.is_symlink():
+        raise SessionError("Cannot lock sessions through a symbolic link.")
+    SESSIONS.mkdir(mode=0o700, exist_ok=True)
+    LOCKS.mkdir(mode=0o700, exist_ok=True)
+    with (LOCKS / key).open("a") as handle:
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        try:
+            fcntl.flock(handle, mode if wait else mode | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            if key.startswith("session-"):
+                raise SessionError(
+                    f"Session `{key.removeprefix('session-')}` is busy. `make status` shows all sessions."
+                ) from error
+            raise SessionError("Another operation is using the project. Retry when it finishes.") from error
+        yield
+
+
+def candidate_names():
+    names = {"default"}
+    for root in (SESSIONS, WORKSPACES):
+        if root.is_symlink():
+            raise SessionError(f"Cannot verify sessions through a symbolic link at {root}.")
+        if root.exists():
+            for entry in root.iterdir():
+                if entry == LOCKS or not entry.is_dir():
+                    continue
+                if not valid_session_name(entry.name) or entry.name == "default":
+                    raise SessionError(f"Unexpected session directory at {entry}. Check its name before continuing.")
+                names.add(entry.name)
+    return sorted(names)
+
+
+def session_names():
+    return [name for name in candidate_names() if session_record(name) is not None]
+
+
+def overview_records():
+    records = {}
+    for name in candidate_names():
+        try:
+            record = session_record(name)
+        except SessionError:
+            record = {"invalid": True}
+        if record is not None:
+            records[name] = record
+    for path in LOCKS.glob("session-*"):
+        name = path.name.removeprefix("session-")
+        if valid_session_name(name):
+            try:
+                with lock(path.name, shared=True):
+                    pass
+            except SessionError:
+                records.setdefault(name, {})["busy"] = True
+    return {name: records[name] for name in sorted(records)}
+
+
+def bootstrap_issue():
+    folder = TERRAFORM / "bootstrap"
+    try:
+        expected = (folder / "policy-id.txt").read_text().strip()
+        if not expected:
+            raise ValueError
+    except (OSError, ValueError):
+        return "Cannot read the required bootstrap version. Restore `infra/terraform/bootstrap/policy-id.txt`."
+
+    state = folder / "terraform.tfstate"
+    try:
+        data = json.loads(state.read_bytes())
+        if data["version"] != 4:
+            raise ValueError
+        for resource in data["resources"]:
+            if resource.get("module") or resource["mode"] != "managed":
+                continue
+            if resource["type"] != "aws_sns_topic_policy" or resource["name"] != "alerts":
+                continue
+            for instance in resource["instances"]:
+                if instance.get("deposed") or instance.get("status") == "tainted":
+                    continue
+                policy = json.loads(instance["attributes"]["policy"])
+                if policy.get("Id") == expected:
+                    return None
+                if policy.get("Id"):
+                    return (
+                        "The saved bootstrap version differs from this checkout. "
+                        "If the checkout is up to date, run `make bootstrap` before `make up` or `make extend`."
+                    )
+    except FileNotFoundError:
+        return (
+            "No bootstrap state in this checkout. If this account was already bootstrapped, restore `infra/terraform/bootstrap/terraform.tfstate`. "
+            "Otherwise run `make bootstrap` before `make up` or `make extend`."
         )
-        parser.add_argument("--no-harden", dest="harden", action="store_const", const="no", help="skip hardening")
-    elif target == "extend":
-        parser.add_argument(
-            "--additional-hours", metavar="N", help="whole hours to add (required, up to 12 hours remaining)"
+    except (KeyError, ValueError, TypeError, AttributeError, OSError):
+        return f"Cannot verify the bootstrap version. Check the Terraform state at {state}."
+    return "Bootstrap is incomplete or outdated. Run `make bootstrap` before `make up` or `make extend`."
+
+
+def check_bootstrap(target):
+    issue = bootstrap_issue()
+    if issue:
+        if target in ("up", "extend"):
+            raise SessionError(issue)
+        report(issue, warning=True)
+
+
+def check_selection(target, options, arguments=()):
+    name = options["session_name"]
+    record = session_record(name)
+    if target == "up" and "type" in options:
+        if record is not None:
+            resume = ""
+            if record.get("instance_id"):
+                command = shlex.join(resume_arguments(arguments)).replace("$", "$$")
+                resume = f"\nIf the instance is running, omit `--type` to resume setup.\n  `make up ARGS={shlex.quote(command)}`"
+            raise SessionError(
+                f"Session `{name}` already exists.\n"
+                f"Providing `--type` (`-t`) requests a new instance.{resume}\n"
+                "To launch another instance, choose a different `--name`.\n"
+                "`make status` shows all sessions."
+            )
+        if name == "default":
+            raise SessionError("The name `default` is reserved for existing installations. Choose another `--name`.")
+    elif record is None:
+        reason = ""
+        if target == "up":
+            reason = (
+                "Without `--type` (`-t`), `make up` only resumes an existing session.\n"
+                "To launch a new instance, add `--type` and an instance type from `make list-machines`.\n"
+            )
+        raise SessionError(f"Session `{name}` doesn't exist in this checkout.\n{reason}`make status` shows all sessions.")
+    elif target in ("up", "sync", "extend", "ssh") and not record.get("instance_id"):
+        raise SessionError(
+            f"Session `{name}` is incomplete. Check `make status`. "
+            f"To clean it up, run `make down ARGS='-n {name}'`."
         )
-    else:
-        parser.error("expected up or extend")
 
-    options, ansible_args = parser.parse_known_args(arguments)
-    if "--" in ansible_args:
-        ansible_args.remove("--")
-    for name, value in vars(options).items():
-        if value == "":
-            parser.error(f"--{name.replace('_', '-')} requires a value")
+    check_bootstrap(target)
 
-    variables = {"bench_options": vars(options)}
-    if target == "up":
-        variables["interactive"] = sys.stdin.isatty()
-    command = ["ansible-playbook", f"playbooks/{target}.yml", "-e", json.dumps(variables), *ansible_args]
-    os.execvp(command[0], command)
+
+def prepare(*targets):
+    with lock("dependencies", wait=True):
+        subprocess.run(
+            [os.environ.get("BENCH_MAKE", "make"), "--no-print-directory", "-s", *targets, "ARGS="],
+            cwd=INFRA.parent, check=True,
+        )
+
+
+def playbook(target, arguments, name=None, **variables):
+    play = "machines" if target == "list-machine-prices" else target
+    command = ["uv", "run", "--locked", "--no-sync", "ansible-playbook"]
+    if target in SHARED_PLAYBOOKS:
+        command.extend(["-i", "inventory/benchmark.yml"])
+    command.extend([f"playbooks/{play}.yml", *arguments])
+    if variables:
+        command.extend(["-e", json.dumps(variables)])
+    env = dict(os.environ, TF_WORKSPACE=name or "default", BENCH_SESSION_NAME=name or "")
+    subprocess.run(command, env=env, check=True)
+
+
+def bootstrap(target, arguments):
+    if target == "unbootstrap" and session_names():
+        raise SessionError("Sessions remain in this checkout. `make status` shows which sessions still need cleanup.")
+    folder = TERRAFORM / "bootstrap"
+    if not (folder / "terraform.tfvars.json").is_file():
+        raise SessionError("Copy `infra/terraform/bootstrap/terraform.tfvars.example.json` to `terraform.tfvars.json` in the same directory and fill it in first.")
+    prepare("plugin-cache", "ansible-dependencies")
+    playbook("check-bootstrap", [], bootstrap_action=target)
+    subprocess.run(["terraform", "init", "-input=false", "-lockfile=readonly"], cwd=folder, check=True)
+    action = "destroy" if target == "unbootstrap" else "apply"
+    subprocess.run(["terraform", action, *arguments], cwd=folder, check=True)
+
+
+def down_all(arguments):
+    names = session_names()
+    prepare("ansible-dependencies", "session-init")
+    playbook("check-bootstrap", [], bootstrap_action="check-sessions", bench_known_session_names=names)
+    if not names:
+        print("No sessions remain. No cleanup needed.")
+        return
+    for name in names:
+        print(f"Checking session `{name}` before cleanup…", flush=True)
+        playbook("down", [], name, bench_preflight_only=True)
+    completed = []
+    for name in names:
+        print(f"Removing session `{name}`…", flush=True)
+        try:
+            playbook("down", arguments, name, bench_preflight_only=False)
+            if session_record(name) is not None:
+                raise SessionError(f"Cleanup of `{name}` could not be verified.")
+        except (subprocess.CalledProcessError, SessionError, KeyboardInterrupt) as error:
+            remaining = names[len(completed):]
+            raise SessionError(
+                f"Cleanup stopped at `{name}`. Check `make status`.\n"
+                f"Completed: {', '.join(completed) or 'none'}\n"
+                f"Still to verify: {', '.join(remaining)}"
+            ) from error
+        completed.append(name)
+    print(f"Removed all sessions: {', '.join(completed)}.")
+
+
+def connect(options, ssh_options, remote):
+    name = options["session_name"]
+    check_selection("ssh", options)
+    config = directory(name) / "ssh_config"
+    if not config.is_file():
+        raise SessionError(f"Missing SSH configuration for `{name}`. Check `make status ARGS='-n {name}'`.")
+    result = subprocess.run(["ssh", "-F", config, *ssh_options, "--", "bench", *remote])
+    if result.returncode == 255:
+        report(
+            f"Check `make status ARGS='-n {name}'`. "
+            f"If the local IP changed, run `make up ARGS='-n {name} --ssh-ip self-ip'`."
+        )
+    return result.returncode
+
+
+def run(target, arguments):
+    os.environ["TF_WORKSPACE"] = "default"
+    os.environ["BENCH_MAKE_ARGS"] = json.dumps(arguments)
+    if target == "ssh":
+        return connect(*parse_options(target, arguments))
+    options, native = parse_options(target, arguments)
+    if target in ("bootstrap", "unbootstrap"):
+        with lock("project"):
+            bootstrap(target, native)
+        return
+    if target in SHARED_PLAYBOOKS:
+        prepare("ansible-dependencies")
+        playbook(target, native)
+        return
+    if options.get("all_sessions"):
+        with lock("project"):
+            check_bootstrap(target)
+            down_all(native)
+        return
+    if target == "status" and "session_name" not in options:
+        check_bootstrap(target)
+        records = overview_records()
+        prepare("ansible-dependencies")
+        playbook("overview", native, bench_known_sessions=records)
+        return
+    name = options["session_name"]
+    with lock("project", shared=True), lock(f"session-{name}"):
+        check_selection(target, options, arguments)
+        prepare("ansible-dependencies", "session-init")
+        extra = {"bench_options": options}
+        if target == "up":
+            extra["interactive"] = sys.stdin.isatty()
+        if target == "down":
+            extra["bench_preflight_only"] = False
+        playbook(target, native, name, **extra)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        sys.exit(run(sys.argv[1], sys.argv[2:]))
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode)
+    except (SessionError, OSError) as error:
+        report(str(error))
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)

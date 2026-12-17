@@ -1,0 +1,185 @@
+import argparse
+import ipaddress
+import re
+from itertools import islice
+
+
+SSH_FLAGS = "46AaCfGgKkMNqsTtVvXxYyZ"
+SSH_OPTIONS_WITH_VALUES = "BbcDEeFIiJLlmOoPpQRSwW"
+
+
+class StoreOnce(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if hasattr(namespace, self.dest):
+            parser.error(f"{option_string} cannot be used more than once")
+        setattr(namespace, self.dest, self.const if self.nargs == 0 else values)
+
+
+def valid_session_name(name):
+    return ".." not in name and re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,30}[a-z0-9])?", name) is not None
+
+
+def session_name(value):
+    if not valid_session_name(value):
+        raise argparse.ArgumentTypeError(
+            "expected 1–32 lowercase ASCII letters, digits, or internal hyphens and periods, without consecutive periods"
+        )
+    return value
+
+
+def instance_type(value):
+    if not re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+", value):
+        raise argparse.ArgumentTypeError("expected an EC2 instance type like c9gd.medium")
+    return value
+
+
+def availability_zone(value):
+    if not re.fullmatch(r"[a-z]{2}(-[a-z0-9]+)+-[0-9]+[a-z]", value):
+        raise argparse.ArgumentTypeError("expected an availability zone like us-east-2b")
+    return value
+
+
+def whole_hours(value):
+    if not re.fullmatch(r"[1-9][0-9]{0,2}", value):
+        raise argparse.ArgumentTypeError("expected a positive whole number of hours")
+    return value
+
+
+def ssh_ranges(value):
+    if value == "self-ip":
+        return value
+    networks = []
+    for cidr in value.split(","):
+        address, _, prefix = cidr.partition("/")
+        if not re.fullmatch(r"[0-9A-Fa-f:.]+", address) or not re.fullmatch(r"0|[1-9][0-9]{0,2}", prefix):
+            raise argparse.ArgumentTypeError("expected self-ip or comma-separated IPv4 and IPv6 CIDRs")
+        try:
+            networks.append(ipaddress.ip_network(cidr, strict=False))
+        except ValueError as error:
+            raise argparse.ArgumentTypeError(f"invalid CIDR: {cidr}") from error
+    if not any(network.version == 4 for network in networks):
+        raise argparse.ArgumentTypeError("include at least one IPv4 CIDR")
+    return value
+
+
+def split_ssh_options(parser, arguments):
+    selectors, ssh_options = [], []
+    remaining = iter(arguments)
+    for argument in remaining:
+        if argument in ("--name", "--session-name", "-n"):
+            selectors.append(argument)
+            selectors.extend(islice(remaining, 1))
+        elif argument.startswith(("--name=", "--session-name=", "-n")) or argument in ("-h", "--help"):
+            selectors.append(argument)
+        elif len(argument) > 1 and argument.startswith("-"):
+            ssh_options.append(argument)
+            for index, flag in enumerate(argument[1:], start=2):
+                if flag in SSH_OPTIONS_WITH_VALUES:
+                    if index == len(argument):
+                        value = next(remaining, None)
+                        if value is None:
+                            parser.error(f"SSH option -{flag} requires a value")
+                        ssh_options.append(value)
+                    break
+                if flag not in SSH_FLAGS:
+                    parser.error(f"unrecognized SSH option: {argument}")
+        else:
+            parser.error(f"put the remote command after --: {argument}")
+    return selectors, ssh_options
+
+
+def parse_options(target, arguments):
+    parser = argparse.ArgumentParser(
+        prog=f"make {target}",
+        description="Create a session with --type or resume an existing session without it." if target == "up" else None,
+        allow_abbrev=False,
+        argument_default=argparse.SUPPRESS,
+    )
+    if target == "ssh":
+        parser.usage = (
+            "%(prog)s ARGS='-n NAME [ssh-options] [-- remote-command [arguments]]'\n"
+            "Put SSH options before `--` and the remote command after it.\n"
+            "`-n` selects a session. For OpenSSH's `-n`, use `-o StdinNull=yes`."
+        )
+    elif target in ("bootstrap", "unbootstrap"):
+        parser.usage = (
+            "%(prog)s [ARGS='-- terraform-options']\n"
+            "Put Terraform options after `--`, e.g. `%(prog)s ARGS='-- -no-color'`."
+        )
+    elif target in ("up", "extend", "down", "sync", "status", "prepare-for-bootstrap", "check-quota", "list-machine-prices"):
+        parser.usage = (
+            "%(prog)s ARGS='[options] [-- ansible-playbook-options]'\n"
+            "Put project options before `--` and Ansible options after it, e.g. `-- -v`."
+        )
+    else:
+        parser.error(f"unknown target {target}")
+    if target in ("up", "extend", "down", "ssh", "sync", "status"):
+        selectors = parser.add_mutually_exclusive_group() if target == "down" else parser
+        selectors.add_argument(
+            "-n", "--name", dest="session_name", action=StoreOnce, type=session_name,
+            metavar="NAME", help="benchmark session name",
+        )
+        selectors.add_argument("--session-name", action=StoreOnce, type=session_name, help=argparse.SUPPRESS)
+        if target == "down":
+            selectors.add_argument(
+                "--all-sessions", action=StoreOnce, nargs=0, const=True, help="destroy all sessions in this checkout",
+            )
+    if target == "up":
+        parser.add_argument("-t", "--type", action=StoreOnce, type=instance_type, help="EC2 type for a new session")
+        parser.add_argument(
+            "-H", "--hours", action=StoreOnce, type=whole_hours, help="initial session length (1–12 hours, default 2)",
+        )
+        parser.add_argument(
+            "-m", "--market", action=StoreOnce, choices=("spot", "on-demand"),
+            help="Spot Instance (default) or On-Demand Instance",
+        )
+        parser.add_argument("-z", "--zone", action=StoreOnce, type=availability_zone, help="availability zone, e.g. us-east-2b")
+        parser.add_argument(
+            "-s", "--ssh-ip", action=StoreOnce, type=ssh_ranges, metavar="RANGES", help="self-ip or comma-separated CIDRs",
+        )
+        parser.add_argument(
+            "-S", "--harden", action=StoreOnce, nargs="?", const="yes", type=str.lower,
+            choices=("yes", "no", "true", "false"), help="apply OS and SSH hardening (case-insensitive, off by default)",
+        )
+        parser.add_argument(
+            "--no-harden", dest="harden", action=StoreOnce, nargs=0, const="no", help="skip hardening",
+        )
+    elif target == "extend":
+        parser.add_argument(
+            "-H", "--additional-hours", action=StoreOnce, type=whole_hours, metavar="N",
+            help="whole hours to add (1–12, up to 12 hours remaining)",
+        )
+
+    arguments = list(arguments)
+    separator = arguments.index("--") if "--" in arguments else len(arguments)
+    project_args, passthrough = arguments[:separator], arguments[separator + 1:]
+    if target == "ssh":
+        project_args, ssh_options = split_ssh_options(parser, project_args)
+    options = vars(parser.parse_args(project_args))
+    if target in ("up", "extend", "down", "ssh", "sync") and "session_name" not in options and "all_sessions" not in options:
+        flags = "--name NAME or --all-sessions" if target == "down" else "--name NAME"
+        parser.error(f"pass {flags}. Run `make status` to list sessions.")
+    if target == "extend" and int(options.get("additional_hours", "0")) not in range(1, 13):
+        parser.error("pass --additional-hours from 1 to 12")
+    if target == "up" and "type" in options and int(options.get("hours", "2")) > 12:
+        parser.error("--hours must be from 1 to 12 for a new session")
+    if target == "ssh":
+        return options, ssh_options, passthrough
+    return options, passthrough
+
+
+def resume_arguments(arguments):
+    create_flags = ("--type", "--hours", "--market", "--zone")
+    create_aliases = ("-t", "-H", "-m", "-z")
+    resume = []
+    remaining = iter(arguments)
+    for argument in remaining:
+        if argument == "--":
+            resume.append(argument)
+            resume.extend(remaining)
+            break
+        if argument in (*create_flags, *create_aliases):
+            next(remaining)
+        elif argument.partition("=")[0] not in create_flags and not argument.startswith(create_aliases):
+            resume.append(argument)
+    return resume

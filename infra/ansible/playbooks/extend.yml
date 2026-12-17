@@ -7,7 +7,7 @@
   vars:
     extend_hours: "{{ bench_options.additional_hours | default('') | string }}"
     extend_usage: |-
-      usage: `make extend ARGS='--additional-hours <hours>'`, got --additional-hours='{{ extend_hours }}'
+      usage: `make extend ARGS='--name <name> --additional-hours <hours>'`, got --additional-hours='{{ extend_hours }}'
       Add a positive whole number of hours. At most {{ bench_max_hours }} h can remain after the extension.
 
   tasks:
@@ -25,7 +25,7 @@
       ansible.builtin.assert:
         that:
           - bench_session_exists
-        fail_msg: "No session recorded in this checkout. You can start one with `make up ARGS='--type <instance-type>'`."
+        fail_msg: "No state recorded for `{{ bench_session_name }}`. Check `make status` before retrying."
         quiet: true
 
     - name: Check the AWS login
@@ -38,7 +38,7 @@
       ansible.builtin.assert:
         that:
           - bench_instance_state == 'running'
-        fail_msg: "The instance {{ bench_session_outputs.instance_id }} is {{ bench_instance_description }}. Run `make down`."
+        fail_msg: "The instance {{ bench_session_outputs.instance_id }} is {{ bench_instance_description }}. Run `{{ 'down' | bench_command }}`."
         quiet: true
 
     - name: Check how long the AWS login lasts
@@ -50,14 +50,14 @@
           - groups['benchmark'] | length == 1
         fail_msg: |-
           The Terraform state has no ansible_host in the group 'benchmark', so the instance's own deadline can't be moved.
-          Run `make down` to clean up.
+          Run `{{ 'down' | bench_command }}` to clean up.
         quiet: true
 
     - name: Require the saved session lifetime
       ansible.builtin.assert:
         that:
           - bench_saved_vars.hours is defined
-        fail_msg: "Missing session variables in '{{ bench_tfvars_file }}'. Run `make down`."
+        fail_msg: "Missing session variables in '{{ bench_tfvars_file }}'. Run `{{ 'down' | bench_command }}`."
         quiet: true
 
     - name: Finish an interrupted extension before adding more hours
@@ -94,7 +94,7 @@
       ansible.builtin.assert:
         that:
           - bench_seconds_left | int > 0
-        fail_msg: "The deadline {{ bench_deadline_display }} has passed. Run `make down`."
+        fail_msg: "The deadline {{ bench_deadline_display }} has passed. Run `{{ 'down' | bench_command }}`."
         quiet: true
 
     - name: Require the time left within the limit
@@ -144,7 +144,7 @@
       vars:
         ansible_callback_diy_runner_on_unreachable_msg: >-
           {{ 'Could not reach the instance.' | bench_color('error') }} If the local IP changed,
-          run {{ "`make up ARGS='--ssh-ip self-ip'`" | bench_color('command') }},
+          run {{ ('`' ~ ('up' | bench_command(ssh_ip='self-ip')) ~ '`') | bench_color('command') }},
           then retry {{ ('`' ~ ('extend' | bench_command) ~ '`') | bench_color('command') }}.
 
     - name: Write the extended Terraform variables
@@ -197,7 +197,7 @@
           ansible.builtin.assert:
             that:
               - bench_seconds_left | int > 0
-            fail_msg: "The deadline {{ bench_deadline_display }} passed while preparing the extension. Run `make down`."
+            fail_msg: "The deadline {{ bench_deadline_display }} passed while preparing the extension. Run `{{ 'down' | bench_command }}`."
             quiet: true
           vars:
             ansible_callback_diy_runner_on_failed_msg: ""
@@ -220,7 +220,7 @@
               Could not move the deadline in '{{ bench_terraform_dir }}':
               {{ bench_terraform_error }}
               {% if bench_seconds_left | int > 0 %}
-              The instance may still power off at the old deadline. Run the same `{{ 'extend' | bench_command }}` again, or `make down`.
+              The instance may still power off at the old deadline. Run the same `{{ 'extend' | bench_command }}` again, or `{{ 'down' | bench_command }}`.
               {% endif %}
       always:
         - name: Remove the temporary deadline plan
@@ -338,6 +338,7 @@
     - name: Show the new deadline and session cost
       ansible.builtin.debug:
         msg:
-          - "{{ 'Session extended.' | bench_color('success') }} AWS and the instance confirmed the new deadline."
+          - "{{ 'SESSION DETAILS' | bench_heading }}"
+          - "{{ 'Session extended.' | bench_color('success') }} `{{ bench_session_name }}` · AWS and the instance confirmed the new deadline."
           - "Deadline: {{ bench_deadline_display | bench_color('value') }}, {{ bench_time_left | bench_color('limit') }} left"
           - "{{ bench_cost_summary }}"

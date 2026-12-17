@@ -10,8 +10,8 @@
     down_placeholder_private_key: "-----BEGIN OPENSSH PRIVATE KEY-----"
     down_instance_type: "{{ bench_session_outputs.instance_type | default(down_fallback_instance_type) }}"
     down_placeholder_variables:
-      account_id: "{{ bench_session_outputs.account_id }}"
-      region: "{{ bench_session_outputs.region }}"
+      account_id: "{{ bench_account_id }}"
+      region: "{{ bench_region }}"
       instance_type: "{{ down_instance_type }}"
       hours: 1
       hourly_price_usd: "0"
@@ -28,6 +28,18 @@
 
     - name: Check the AWS login
       ansible.builtin.import_tasks: ../tasks/check-aws-login.yml
+
+    - name: Report the empty local state before checking AWS
+      ansible.builtin.debug:
+        msg: No resources in the local session state. Checking AWS for anything left behind…
+      when: not bench_session_exists
+
+    - name: Verify ownership before destroying the session
+      ansible.builtin.import_tasks: ../tasks/check-session-ownership.yml
+
+    - name: End after checking ownership
+      ansible.builtin.meta: end_play
+      when: bench_preflight_only | default(false)
 
     - name: Check for the session's Terraform variables
       ansible.builtin.stat:
@@ -76,20 +88,14 @@
             msg: |-
               Terraform failed to destroy the session in '{{ bench_terraform_dir }}':
               {{ bench_terraform_error }}
-              Run `{{ 'down' | bench_command }}` again. For manual cleanup in the AWS console, delete only resources tagged {{ bench_project }}-costs=session
-              and any remaining session schedules (terminate, warning) in the '{{ bench_project }}' group.
-              Keep the schedule group and all other bootstrap resources.
+              Run `{{ 'down' | bench_command }}` again. For manual cleanup, verify the resource IDs against this workspace
+              and check schedules in the '{{ bench_schedule_group_name }}' group.
       always:
         - name: Remove the placeholder variables
           ansible.builtin.file:
             path: "{{ down_placeholder_file.path }}"
             state: absent
           when: down_placeholder_file.path is defined
-
-    - name: Report the empty local state before checking AWS
-      ansible.builtin.debug:
-        msg: No resources in the local session state. Checking AWS for anything left behind…
-      when: not bench_session_exists
 
     - name: Wait for the session's resources to disappear
       ansible.builtin.import_tasks: ../tasks/list-leftovers.yml
@@ -107,7 +113,7 @@
           {% if bench_session_exists %}
           Run `{{ 'down' | bench_command }}` again, or remove the listed resources in the AWS console.
           {% else %}
-          This checkout has no record of those resources. Run `make down` in the original checkout
+          This checkout has no record of those resources. Run `{{ 'down' | bench_command }}` in the original checkout
           or remove the listed resources in the AWS console.
           {% endif %}
         quiet: true
@@ -120,9 +126,10 @@
     - name: Report what was verified
       ansible.builtin.debug:
         msg:
+          - "{{ 'CLEANUP SUMMARY' | bench_heading }}"
           - "{{ 'Session cleanup complete.' | bench_color('success') }}"
-          - "Verified in {{ bench_region | bench_color('value') }} for {{ bench_tag_key }}={{ bench_project }}"
+          - "Verified session `{{ bench_session_name }}` in {{ bench_region | bench_color('value') }}"
           - "  No instances in the states {{ bench_instance_states | join(', ') }}"
           - "  No volumes in the states {{ bench_volume_states | join(', ') }}"
-          - "  No schedules in the group '{{ bench_project }}'"
+          - "  No schedules in the group '{{ bench_schedule_group_name }}'"
           - "Local session directory cleared: {{ bench_session_dir }}"
