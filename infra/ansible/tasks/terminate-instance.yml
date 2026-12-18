@@ -2,6 +2,8 @@
 - name: terminate-instance | Keep the AWS deadline in place until EC2 confirms termination
   when: bench_live_resources.instances | length > 0
   vars:
+    terminate_retries: 39
+    terminate_delay: 15
     terminate_arguments: >-
       {{ ['--instance-ids'] + bench_live_resources.instances + ['--region', bench_region, '--profile', bench_aws_profile] }}
   block:
@@ -9,13 +11,29 @@
       ansible.builtin.command:
         argv: "{{ ['aws', 'ec2', 'terminate-instances'] + terminate_arguments }}"
       changed_when: true
+      vars:
+        ansible_callback_diy_runner_on_ok_msg: "  {{ 'Waiting' | bench_color('progress') }} for EC2 to confirm termination (may take minutes)…"
 
     - name: terminate-instance | Wait for EC2 to confirm termination
       ansible.builtin.command:
-        argv: "{{ ['aws', 'ec2', 'wait', 'instance-terminated'] + terminate_arguments }}"
+        argv: >-
+          {{ ['aws', 'ec2', 'describe-instances'] + terminate_arguments
+             + ['--query', 'Reservations[].Instances[].[InstanceId,State.Name]', '--output', 'json'] }}
+      register: terminate_status
       changed_when: false
+      timeout: 30
+      retries: "{{ terminate_retries }}"
+      delay: "{{ terminate_delay }}"
+      failed_when: >-
+        terminate_status.rc != 0 or
+        terminate_status.stdout | from_json | selectattr('1', 'equalto', 'terminated') | map('first') | sort
+        != bench_live_resources.instances | sort
+      until: terminate_status.rc != 0 or terminate_status is succeeded
       vars:
-        ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Waiting' | bench_color('progress') }} for EC2 to confirm termination…"
+        ansible_callback_diy_runner_retry_msg: >-
+          {% set result = ansible_callback_diy.result.output %}  {{ bench_session_name | bench_color('value') }} ·
+          {{ (result.stdout | from_json | map('last') | unique | join(', ') or 'no state returned') | bench_color('warning') }} ·
+          next check {{ result.attempts }}/{{ result.retries }} in {{ terminate_delay }}s
   rescue:
     - name: terminate-instance | Report the unconfirmed termination
       ansible.builtin.fail:

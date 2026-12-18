@@ -6,6 +6,11 @@ variable "region" {
   type = string
 }
 
+variable "launch_max_retries" {
+  type    = number
+  default = null
+}
+
 variable "instance_type" {
   type = string
 

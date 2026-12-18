@@ -65,8 +65,10 @@ bench_billing_notice: >-
   ── {{ now().timestamp() | bench_display_time | bench_color('value') }} ──
   The instance is up. {{ bench_billing_message | bench_color('warning') }} ──
 bench_terraform_error: >-
-  {{ ansible_failed_result.msg | default('Terraform failed')
-  | regex_replace('\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b', '<IP>') }}
+  {{ ansible_failed_result.msg | default('Terraform failed', true)
+  | regex_replace('(?is)\nstdout: .*\nstderr: ', '\n')
+  | regex_replace('(?is)\ncommand: .*', '')
+  | regex_replace('\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b', '<IP>') | trim }}
 bench_instance_states: [pending, running, shutting-down, stopping, stopped]
 bench_volume_states: [creating, available, in-use]
 bench_tag_filter: "Name=tag:{{ bench_tag_key }},Values={{ bench_project }}"

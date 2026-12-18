@@ -201,7 +201,7 @@ def check_selection(target, options, arguments=()):
     elif target in ("up", "sync", "extend", "ssh") and not record.get("instance_id"):
         raise SessionError(
             f"Session `{name}` is incomplete. Check `make status`. "
-            f"To clean it up, run `make down ARGS='-n {name}'`."
+            f"To clean it up, run `make down ARGS='--name {name}'`."
         )
 
     check_bootstrap(target)
@@ -252,14 +252,15 @@ def down(name, arguments):
 def confirm_down_all(names):
     if not sys.stdin.isatty():
         raise SessionError(
-            "No terminal to confirm cleanup. Run `make down ARGS='-n <name>'` for one session "
+            "No terminal to confirm cleanup. Run `make down ARGS='--name <name>'` for one session "
             "or `make down ARGS='--all-sessions'` for all sessions."
         )
-    sessions = "\n".join(f"  {name}" for name in names)
+    sessions = "\n".join(f"  {stderr_text(name, 'blue')}" for name in names)
     prompt = (
+        "Machines selected for cleanup\n"
         f"{sessions}\n\n"
-        "To remove one session, press Ctrl+C and run `make down ARGS='-n <name>'`.\n"
-        "Press Enter to remove all listed sessions."
+        "To remove one machine, press Ctrl+C and run `make down ARGS='--name <name>'`.\n"
+        "Press Enter to remove all listed machines."
     )
     print(stderr_text(prompt), file=sys.stderr, flush=True)
     if sys.stdin.readline() != "\n":
@@ -298,13 +299,14 @@ def connect(options, ssh_options, remote):
     check_selection("ssh", options)
     config = directory(name) / "ssh_config"
     if not config.is_file():
-        raise SessionError(f"Missing SSH configuration for `{name}`. Check `make status ARGS='-n {name}'`.")
+        raise SessionError(f"Missing SSH configuration for `{name}`. Check `make status ARGS='--name {name}'`.")
     result = subprocess.run(["ssh", "-F", config, *ssh_options, "--", "bench", *remote])
     if result.returncode == 255:
         report(
-            f"Check `make status ARGS='-n {name}'`. "
-            f"If the local IP changed, run `make up ARGS='-n {name} --ssh-ip self-ip'`."
+            f"Check `make status ARGS='--name {name}'`. "
+            f"If the local IP changed, run `make up ARGS='--name {name} --ssh-ip self-ip'`."
         )
+    print(stderr_text(f"If you're done, run `make down ARGS='--name {name}'` to clean up."), file=sys.stderr)
     return result.returncode
 
 

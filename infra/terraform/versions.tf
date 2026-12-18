@@ -21,6 +21,7 @@ provider "aws" {
   profile             = module.constants.aws_profile
   region              = var.region
   allowed_account_ids = [var.account_id]
+  max_retries         = var.launch_max_retries
 
   default_tags {
     tags = module.constants.tags.session

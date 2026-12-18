@@ -110,6 +110,14 @@ def bench_usd(hourly_price, hours=1, *, maximum=False):
     return format(amount.quantize(Decimal("0.0001"), rounding=rounding), "f")
 
 
+def bench_launch_error_code(stderr):
+    errors = re.split(r"^Error:", stderr, flags=re.MULTILINE)
+    if len(errors) != 2:
+        return ""
+    match = re.search(r"\bRunInstances,.*?\bapi error (?:Server\.|Client\.)?(\w+):", errors[1], re.DOTALL)
+    return match[1] if match else ""
+
+
 def bench_machine_zones(offerings, subnets):
     default_zones = set(json.loads(subnets))
     zones = {}
@@ -433,6 +441,7 @@ class FilterModule:
             "bench_session_hardware": bench_session_hardware,
             "bench_session_table": bench_session_table,
             "bench_standard_usage": bench_standard_usage,
+            "bench_launch_error_code": bench_launch_error_code,
             "bench_machine_zones": bench_machine_zones,
             "bench_spot_offers": bench_spot_offers,
             "bench_usd": bench_usd,

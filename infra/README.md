@@ -156,7 +156,8 @@ make status ARGS='--name instance-c9gd'
 ### Notable Behaviors
 
 - `make up` currently uses Ubuntu 26.04 LTS.
-- `make up` takes ~5-15 minutes without hardening enabled.
+- `make up` takes ~6 minutes without hardening enabled.
+  - This is subject to the instance being available right-away, if you're using spot instances.
 - `make up` skips OS and SSH hardening by default.
   - Pass `--harden` in `ARGS` to apply hardening either when creating or when resuming an instance.
   - Adds ~10 minutes to the startup time that you'll be billed for.
@@ -170,6 +171,7 @@ make status ARGS='--name instance-c9gd'
 - Spot Instance creation defaults to the cheapest zone. `make up` lists the other prices too.
   - Both `make list-machines` and `make up` only consider Spot prices in zones that offer the instance type and have an available default subnet.
   - Pass e.g. `ARGS='--zone us-east-2b'` to `make up` to explicitly choose a zone.
+- If EC2 reports insufficient instance capacity, `make up` retries for up to 4 minutes.
 - See [EC2 Instance Types](https://aws.amazon.com/ec2/instance-types/) for all `--type` options that AWS offers.
 - `make up` will always print the estimated and maximum total session cost for the instance (like `make status ARGS='--name <the-name>'`) when creating a new one.
   - Disk, public IPv4 and any surplus CPU credits are not included. See [Costs Overview](#costs-overview).
@@ -334,7 +336,7 @@ The setup creates a `mahdibm-materials-scheduler` role which is assumed only by 
 
 - **EC2 instance**: the price that `make up` prints.
   - See [EC2 Spot pricing](https://aws.amazon.com/ec2/spot/pricing/) or [EC2 On-Demand pricing](https://aws.amazon.com/ec2/pricing/on-demand/) if you used `--market on-demand` for more info.
-- **Root disk**: 30 GiB gp3, ~$0.003 / hour on `us-east-2`. See [EBS pricing](https://aws.amazon.com/ebs/pricing/).
+- **Root disk**: 20 GiB gp3, ~$0.002 / hour on `us-east-2`. See [EBS pricing](https://aws.amazon.com/ebs/pricing/).
 - **Public IPv4 address**: $0.005 per hour. See [AWS price list for VPC in us-east-2](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonVPC/current/us-east-2/index.json).
 - **The alerts**: free if you stay within their generous limits.
   - SNS: 1,000 emails per month for free, then $2.00 per 100,000. See [AWS price list for SNS in us-east-2](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonSNS/current/us-east-2/index.json).

@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ANSIBLE = Path(__file__).resolve().parents[1] / "ansible"
@@ -11,9 +12,12 @@ AWS = """#!/usr/bin/env python3
 import json
 import os
 import sys
+from pathlib import Path
 
 operation = sys.argv[2]
 responses = json.loads(os.environ["TEST_RESPONSES"])
+if operation == "describe-instances" and "--instance-ids" in sys.argv and "termination" in responses:
+    operation = "termination"
 for fragment in json.loads(os.environ["TEST_AWS_ARGUMENTS"]).get(operation, []):
     if not any(fragment in argument for argument in sys.argv[3:]):
         sys.exit("Missing AWS argument: " + fragment)
@@ -26,10 +30,18 @@ if "--quota-code" in sys.argv and isinstance(response, dict):
 if isinstance(response, dict) and "by-id" in response:
     direct = any(argument.startswith("Name=instance-id,") for argument in sys.argv)
     response = response["by-id" if direct else "scoped"]
+if isinstance(response, dict) and "then" in response:
+    marker = Path(__file__).with_name(operation + ".called")
+    response = response["then" if marker.exists() else "first"]
+    marker.touch()
 if isinstance(response, dict) and "error" in response:
     sys.exit(response["error"])
 print(response if isinstance(response, str) else json.dumps(response))
 """
+CAPACITY_ERROR = (
+    "Error: creating EC2 Instance: operation error EC2: RunInstances, "
+    "api error Server.InsufficientInstanceCapacity: test 192.0.2.1"
+)
 
 
 class PreflightTests(unittest.TestCase):
@@ -280,24 +292,33 @@ class PreflightTests(unittest.TestCase):
     def test_down_waits_for_termination_before_destroying_the_schedule(self):
         selected, _ = self.recorded_instance()
         self.run_playbook("playbooks/down.yml", succeeds=True, **selected)
-        selected["bench_preflight_only"] = False
+        selected.update(bench_preflight_only=False, terminate_retries=1, terminate_delay=0)
         self.responses["terminate-instances"] = {}
-        self.responses["wait"] = {"error": "Waiter timed out"}
-        self.expected_arguments.update({
-            "terminate-instances": ["--instance-ids", "i-test", "--region", "us-east-2", "--profile", "mahdibm-materials"],
-            "wait": ["instance-terminated", "--instance-ids", "i-test", "--region", "us-east-2", "--profile", "mahdibm-materials"],
-        })
+        arguments = ["--instance-ids", "i-test", "--region", "us-east-2", "--profile", "mahdibm-materials"]
+        self.expected_arguments["terminate-instances"] = arguments
+        self.expected_arguments["termination"] = [*arguments, "Reservations[].Instances[].[InstanceId,State.Name]", "--output", "json"]
+        self.responses["termination"] = {"first": [["i-test", "shutting-down"]], "then": [["i-test", "terminated"]]}
         output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
-        self.assertIn("Waiter timed out", output)
-        self.assertIn("Cleanup stopped before removing the schedules", output)
-        self.assertNotIn("Terraform failed to destroy", output)
-        self.responses["wait"] = {}
-        output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
+        self.assertIn("ci · shutting-down · next check 2/2", output)
         self.assertLess(output.index("Wait for EC2 to confirm termination"), output.index("Terraform failed to destroy"))
         self.responses["describe-instances"]["by-id"][0]["State"]["Name"] = "terminated"
         output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
         self.assertNotIn("Request termination", output)
         self.assertIn("Terraform failed to destroy", output)
+
+    def test_down_keeps_the_schedule_until_ec2_confirms_the_recorded_instance_terminated(self):
+        selected, _ = self.recorded_instance()
+        selected.update(bench_preflight_only=False, terminate_retries=1, terminate_delay=0)
+        self.responses["terminate-instances"] = {}
+        for response in ({"error": "AccessDenied"}, [], [["i-test", "shutting-down"]], [["i-other", "terminated"]]):
+            with self.subTest(response=response):
+                self.responses["termination"] = response
+                output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
+                self.assertIn("Cleanup stopped before removing the schedules", output)
+                self.assertNotIn("Terraform failed to destroy", output)
+                if isinstance(response, dict):
+                    self.assertIn("AccessDenied", output)
+                    self.assertNotIn("next check", output)
 
     def test_down_compares_the_recorded_instance_id_with_its_live_tags(self):
         selected, tags = self.recorded_instance()
@@ -399,6 +420,160 @@ class PreflightTests(unittest.TestCase):
         self.assertIn("Check sns:ListSubscriptionsByTopic access", output)
         self.assertIn("retry `make up", output)
         self.assertNotIn("Subscription Confirmation", output)
+
+    def run_launch(
+        self, *, apply_error=CAPACITY_ERROR, later_error=None, plan_error="", succeeds=False,
+        leftovers=None, market="spot", **variables,
+    ):
+        calls = self.root / "launch-calls"
+        calls.write_text("")
+        terraform = self.root / "terraform"
+        terraform.write_text("""#!/usr/bin/env bash
+case "$1 $2" in
+    'version -json') echo '{"terraform_version":"1.17.2"}' ;;
+    'providers schema'|'show -json') echo '{"format_version":"1.0"}' ;;
+    'workspace show') echo "$TF_WORKSPACE" ;;
+    'workspace list') echo "* $TF_WORKSPACE" ;;
+    'plan '*)
+        echo plan >> launch-calls
+        if [[ -n "$TEST_LAUNCH_PLAN_ERROR" ]]; then
+            printf 'Unrelated Terraform stdout\\n%s\\n' "$TEST_LAUNCH_CAPACITY_ERROR"
+            printf '%s\\n' "$TEST_LAUNCH_PLAN_ERROR" >&2
+            exit 1
+        fi
+        [[ " $* " == *" -var launch_max_retries=3 "* ]] && exit 2
+        echo 'Missing launch retry limit' >&2
+        exit 1 ;;
+    'validate ') ;;
+    'output -no-color') echo '{}' ;;
+    'apply '*)
+        echo apply >> launch-calls
+        error="$TEST_LAUNCH_APPLY_ERROR"
+        if [ "$(grep -c '^apply$' launch-calls)" -gt 1 ]; then
+            error="$TEST_LAUNCH_LATER_ERROR"
+        fi
+        [[ -z "$error" ]] && exit 0
+        echo 'Unrelated Terraform stdout'
+        printf '%s\\n' "$error" >&2
+        exit 1 ;;
+    *) exit 1 ;;
+esac
+""")
+        terraform.chmod(0o700)
+        playbook = self.root / "launch.yml"
+        playbook.write_text(
+            "- hosts: localhost\n  gather_facts: false\n  tasks:\n"
+            "    - ansible.builtin.set_fact:\n        up_availability_zone: us-east-2a\n"
+            f"    - ansible.builtin.include_tasks: {ANSIBLE}/tasks/launch-machine.yml\n"
+        )
+        directory = self.root / "session"
+        directory.mkdir(exist_ok=True)
+        (directory / "terraform.tfvars.json").write_text("{}")
+        arguments = f"-n ci -t c9gd.medium -H 2 -m {market} --zone=us-east-2a -- -vv"
+        self.responses.update({
+            "describe-instances": [], "list-schedules": [], "list-schedule-groups": [],
+            "describe-volumes": {"first": [], "then": leftovers} if leftovers else [],
+        })
+        variables.setdefault("up_other_offers", [{"zone": "us-east-2c", "price": "0.05"}])
+        with patch.dict(
+            os.environ, BENCH_MAKE_TARGET="up", BENCH_MAKE_ARGS=json.dumps(arguments.split()),
+            BENCH_MAKE_OVERRIDES="", ARGS="", TEST_LAUNCH_PLAN_ERROR=plan_error, TEST_LAUNCH_APPLY_ERROR=apply_error,
+            TEST_LAUNCH_LATER_ERROR=apply_error if later_error is None else later_error,
+            TEST_LAUNCH_CAPACITY_ERROR=CAPACITY_ERROR,
+        ):
+            output = self.run_playbook(
+                playbook, succeeds=succeeds, session="ci", bench_session_dir=str(directory),
+                up_instance_type="c9gd.medium", up_market=market, up_hourly_price_usd="0.25",
+                up_capacity_delay=0, up_capacity_retries=2, **variables,
+            )
+        return output, calls.read_text().splitlines()
+
+    def test_failed_launch_reports_capacity_before_cleanup_and_suggests_retry_after_verification(self):
+        retry = "make up ARGS='-n ci -t c9gd.medium -H 2 -m spot --zone=us-east-2c -- -vv'"
+        for leftovers in ([], [["vol-left", "available", []]]):
+            with self.subTest(leftovers=leftovers):
+                output, calls = self.run_launch(leftovers=leftovers)
+                self.assertEqual(calls.count("apply"), 3, output)
+                for attempt in (2, 3):
+                    self.assertIn(
+                        f"InsufficientInstanceCapacity · EC2 has no capacity for c9gd.medium in us-east-2a · next attempt {attempt}/3 in 0s",
+                        output,
+                    )
+                self.assertNotIn("192.0.2.1", output)
+                self.assertNotIn("Unrelated Terraform stdout", output)
+                self.assertNotIn("Waiting for EC2 to confirm termination", output)
+                cleanup = output.index("Using the AWS profile")
+                self.assertLess(output.index("Server.InsufficientInstanceCapacity: test <IP>"), cleanup)
+                self.assertLess(output.index("Capacity retry limit reached."), cleanup)
+                self.assertEqual((self.root / "session").exists(), bool(leftovers))
+                if leftovers:
+                    self.assertIn("Could not verify cleanup", output)
+                    self.assertNotIn("make up ARGS=", output)
+                else:
+                    self.assertIn("Try us-east-2c at $0.0500/h", output)
+                    self.assertIn("Verified that no session resources remain", output)
+                    self.assertLess(cleanup, output.index(retry))
+                    for market in ("spot", "on-demand"):
+                        self.assertIn(f"make up ARGS='-n ci -t c9gd.medium -H 2 -m {market} --zone=us-east-2a -- -vv'", output)
+                    self.assertIn("--market on-demand", output)
+                    self.assertRegex(output, r"On-Demand[^\n]*\$0\.2500/h")
+                    self.assertIn("make list-machines", output)
+
+    def test_failed_on_demand_launch_suggests_retry_and_other_types(self):
+        output, _ = self.run_launch(market="on-demand", up_capacity_deadline=0, up_other_offers=[])
+        self.assertIn("make up ARGS='-n ci -t c9gd.medium -H 2 -m on-demand --zone=us-east-2a -- -vv'", output)
+        self.assertIn("make list-machines", output)
+        self.assertNotIn("--market on-demand", output)
+        self.assertNotIn("Try us-east-2c", output)
+
+    def test_launch_can_recover_on_the_next_attempt(self):
+        output, calls = self.run_launch(later_error="", succeeds=True)
+        self.assertEqual(calls.count("apply"), 2, output)
+        self.assertIn("next attempt 2/3 in 0s", output)
+        self.assertIn("You're now being billed for it.", output)
+        self.assertNotIn("Cleaning up the failed launch", output)
+        self.assertTrue((self.root / "session").exists())
+
+    def test_launch_does_not_retry_other_errors_or_after_the_capacity_deadline(self):
+        for error, variables in (
+            ("UnauthorizedOperation", {"apply_error": "Error: UnauthorizedOperation"}),
+            ("Server.InsufficientInstanceCapacity", {"up_capacity_deadline": 0}),
+        ):
+            with self.subTest(error=error):
+                output, calls = self.run_launch(**variables)
+                self.assertEqual(calls.count("apply"), 1, output)
+                self.assertIn(error, output)
+                self.assertNotIn("next attempt", output)
+                self.assertIn("Verified that no session resources remain", output)
+
+    def test_launch_plan_failure_reports_stderr_without_retrying(self):
+        error = "Error: invalid Terraform configuration"
+        output, calls = self.run_launch(plan_error=error)
+        self.assertEqual(calls, ["plan"], output)
+        self.assertIn(error, output)
+        self.assertNotIn("Unrelated Terraform stdout", output)
+        self.assertNotIn("InsufficientInstanceCapacity", output)
+        self.assertNotIn("COMMAND:", output)
+        self.assertNotIn("Try us-east-2c", output)
+        self.assertNotIn("make up ARGS=", output)
+
+    def test_launch_with_mixed_errors_does_not_retry(self):
+        error = "Error: AccessDenied reading its subnet"
+        output, calls = self.run_launch(apply_error=f"{CAPACITY_ERROR}\n\n{error}")
+        self.assertEqual(calls.count("apply"), 1, output)
+        self.assertIn("Server.InsufficientInstanceCapacity", output)
+        self.assertIn(error, output)
+        self.assertNotIn("Capacity retry limit reached", output)
+        self.assertNotIn("Try us-east-2c", output)
+        self.assertNotIn("make up ARGS=", output)
+
+    def test_launch_stops_when_a_retry_fails_with_a_different_error(self):
+        output, calls = self.run_launch(later_error="Error: UnauthorizedOperation")
+        self.assertEqual(calls.count("apply"), 2, output)
+        self.assertIn("next attempt 2/3", output)
+        self.assertIn("Error: UnauthorizedOperation", output)
+        self.assertNotIn("Capacity retry limit reached", output)
+        self.assertNotIn("make up ARGS=", output)
 
     def test_quota_suggestions_start_at_96_then_192_then_double(self):
         self.responses.update({

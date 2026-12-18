@@ -10,7 +10,7 @@ from itertools import islice
 MAX_HOURS = 30
 SSH_FLAGS = "46AaCfGgKkMNqsTtVvXxYyZ"
 SSH_OPTIONS_WITH_VALUES = "BbcDEeFIiJLlmOoPpQRSwW"
-STDERR_COLORS = {"red": "\033[1;31m", "yellow": "\033[1;33m", "cyan": "\033[1;36m"}
+STDERR_COLORS = {"red": "\033[1;31m", "yellow": "\033[1;33m", "blue": "\033[1;34m", "cyan": "\033[1;36m"}
 
 
 def stderr_text(text, color=None):

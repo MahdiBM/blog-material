@@ -49,7 +49,7 @@ locals {
 
   ssh_user             = "ubuntu"
   ubuntu_release       = "26.04"
-  root_volume_size_gib = 30
+  root_volume_size_gib = 20
 
   max_hours       = 30
   warning_minutes = 15

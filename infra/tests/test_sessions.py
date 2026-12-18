@@ -168,10 +168,23 @@ class SessionTests(unittest.TestCase):
         ):
             session.run("down", [])
         prompt = stderr.getvalue()
-        self.assertEqual(prompt.partition("\n\n")[0].split(), ["arm", "zen"])
-        self.assertIn("make down ARGS='-n <name>'", prompt)
+        self.assertEqual(prompt.partition("\n\n")[0].splitlines(), ["Machines selected for cleanup", "  arm", "  zen"])
+        self.assertIn("make down ARGS='--name <name>'", prompt)
         self.assertIn("Press Enter", prompt)
         self.assertEqual(session.session_names(), [])
+
+    @patch.dict("os.environ", {"TERM": "xterm-256color", "NO_COLOR": "", "PYTHON_COLORS": ""})
+    def test_bare_down_highlights_session_names_on_a_color_terminal(self):
+        with (
+            patch("sys.stdin", io.StringIO("\n")) as stdin,
+            patch.object(stdin, "isatty", return_value=True),
+            redirect_stderr(io.StringIO()) as stderr,
+            patch.object(stderr, "isatty", return_value=True),
+        ):
+            session.confirm_down_all(["arm", "zen"])
+        self.assertEqual(stderr.getvalue().partition("\n\n")[0].splitlines(), [
+            "Machines selected for cleanup", "  \033[1;34marm\033[0m", "  \033[1;34mzen\033[0m",
+        ])
 
     def test_bare_down_cancels_on_text_whitespace_or_eof(self):
         self.record("arm")
@@ -278,9 +291,28 @@ class SessionTests(unittest.TestCase):
         config = folder / "ssh_config"
         config.touch()
         self.commands.return_value.returncode = 0
-        result = session.run("ssh", ["-n", "arm", "-tt", "--", "printf", "--", "-n", "remote"])
+        with redirect_stderr(io.StringIO()):
+            result = session.run("ssh", ["-n", "arm", "-tt", "--", "printf", "--", "-n", "remote"])
         self.assertEqual(result, 0)
         self.commands.assert_called_once_with(["ssh", "-F", config, "-tt", "--", "bench", "printf", "--", "-n", "remote"])
+
+    def test_ssh_prints_a_cleanup_reminder_on_exit(self):
+        self.record("arm")
+        config = session.directory("arm") / "ssh_config"
+        config.parent.mkdir(parents=True)
+        config.touch()
+        reminder = "If you're done, run `make down ARGS='--name arm'` to clean up."
+        for returncode in (0, 7, 255):
+            self.commands.reset_mock()
+            self.commands.return_value.returncode = returncode
+            with self.subTest(returncode=returncode), redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(session.run("ssh", ["-n", "arm"]), returncode)
+                self.commands.assert_called_once_with(["ssh", "-F", config, "--", "bench"])
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(stderr.getvalue().splitlines().count(reminder), 1, stderr.getvalue())
+                if returncode == 255:
+                    self.assertIn("make status ARGS='--name arm'", stderr.getvalue())
+                    self.assertIn("make up ARGS='--name arm --ssh-ip self-ip'", stderr.getvalue())
 
     def test_sessions_with_old_names_can_still_be_found_and_removed(self):
         self.record("arm-.old")

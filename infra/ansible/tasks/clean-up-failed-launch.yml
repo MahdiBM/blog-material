@@ -1,7 +1,9 @@
 ---
-- name: clean-up-failed-launch | Keep the reason the launch failed
-  ansible.builtin.set_fact:
-    up_launch_error: "{{ bench_terraform_error }}"
+- name: clean-up-failed-launch | Show the launch error before cleanup
+  ansible.builtin.debug:
+    msg: |-
+      {{ bench_terraform_error }}
+      {{ 'Cleaning up' | bench_color('progress') }} the failed launch…
 
 - name: clean-up-failed-launch | Clean up the failed launch
   block:
@@ -37,7 +39,7 @@
       ansible.builtin.import_tasks: list-leftovers.yml
       vars:
         leftovers_instance_states: "{{ bench_instance_states }}"
-        leftovers_retries: 0
+        leftovers_retries: "{{ 6 if up_cleanup is changed else 0 }}"
         ansible_callback_diy_runner_on_failed_msg: ""
 
     - name: clean-up-failed-launch | Require an empty session
@@ -54,25 +56,36 @@
         path: "{{ bench_session_dir }}"
         state: absent
   rescue:
-    - name: clean-up-failed-launch | Report both errors
+    - name: clean-up-failed-launch | Report unverified cleanup
       ansible.builtin.fail:
         msg: |-
-          {{ up_launch_error }}
           Could not verify cleanup: {{ bench_terraform_error }}
           Run `{{ 'down' | bench_command }}` now.
 
 - name: clean-up-failed-launch | Report the launch error
   ansible.builtin.fail:
     msg: |-
-      {{ up_launch_error }}
-      {% if up_launch_error is search('InsufficientInstanceCapacity|SpotMaxPriceTooLow|Unsupported') %}
-      Could not launch {{ up_instance_type }} in {{ up_availability_zone | default(up_zone, true) | default(bench_region, true) }}.
-      {% if up_other_offers | length > 0 %}
-      You can try the next cheapest zone with `{{ 'up' | bench_command(zone=up_other_offers[0].zone) }}`.
+      {% if up_launch_code == 'InsufficientInstanceCapacity' %}
+      EC2 has insufficient {{ 'Spot' if up_market == 'spot' else 'On-Demand' }} capacity for {{ up_launch_target }}.
       {% else %}
-      You can try another zone with --zone <zone>, pick another instance type, or try again later.
+      Could not launch {{ up_launch_target }}.
       {% endif %}
-      {% elif up_launch_error is search('MaxSpotInstanceCountExceeded|VcpuLimitExceeded|InstanceLimitExceeded') %}
+      {{ 'Verified' | bench_color('success') }} that no session resources remain.
+      {% if up_launch_code in ['InsufficientInstanceCapacity', 'SpotMaxPriceTooLow', 'Unsupported'] %}
+
+      {% if up_launch_code == 'InsufficientInstanceCapacity' %}
+      - Retry later with `{{ 'up' | bench_command }}`.
+      {% if up_market == 'spot' %}
+      - Switch to On-Demand with `--market on-demand` ({{ ('$' ~ (up_hourly_price_usd | bench_usd) ~ '/h') | bench_color('price') }}).
+        `{{ 'up' | bench_command(market='on-demand') }}`
+      {% endif %}
+      {% endif %}
+      - Choose another instance type from `make list-machines` and pass it with `--type`.
+      {% if up_other_offers | length > 0 %}
+      - Try {{ up_other_offers[0].zone }} at {{ ('$' ~ (up_other_offers[0].price | bench_usd) ~ '/h') | bench_color('price') }} (last Spot price).
+        `{{ 'up' | bench_command(zone=up_other_offers[0].zone) }}`
+      {% endif %}
+      {% elif up_launch_code in ['MaxSpotInstanceCountExceeded', 'VcpuLimitExceeded', 'InstanceLimitExceeded'] %}
       {{ up_instance_type }} needs {{ up_vcpus }} vCPUs. This launch would exceed the {{ up_market | title }} Instance quota in {{ bench_region }}.
       {% if up_standard_instance %}
       Run `make check-quota` and check how many vCPUs are already in use.
@@ -80,4 +93,3 @@
       Check the {{ up_market | title }} Instance quota for this instance family in AWS Service Quotas.
       {% endif %}
       {% endif %}
-      {{ 'Verified' | bench_color('success') }} that no session resources remain.

@@ -1,19 +1,49 @@
 ---
 - name: launch-machine | Create the instance with Terraform
+  vars:
+    up_capacity_minutes: 4
+    up_capacity_delay: 30
+    up_capacity_retries: 7
+    up_launch_code: "{{ up_launch.stderr | default('', true) | bench_launch_error_code }}"
+    up_launch_target: >-
+      {{ up_instance_type | bench_color('value') }} in
+      {{ up_availability_zone | default(up_zone, true) | default(bench_region, true) | bench_color('value') }}
   block:
+    - name: launch-machine | Set the deadline for capacity retries
+      ansible.builtin.set_fact:
+        up_capacity_deadline: "{{ now().timestamp() | int + up_capacity_minutes * 60 }}"
+      vars:
+        ansible_callback_diy_runner_on_ok_msg: ""
+
     - name: launch-machine | Apply the session stack
       cloud.terraform.terraform:
         project_path: "{{ bench_terraform_dir }}"
         state: present
+        variables:
+          launch_max_retries: 3
         variables_files:
           - "{{ bench_tfvars_file }}"
       register: up_launch
       failed_when: up_launch is failed or up_launch.state != 'present'
+      retries: "{{ up_capacity_retries }}"
+      delay: "{{ up_capacity_delay }}"
+      until: >-
+        up_launch is succeeded or up_launch_code != 'InsufficientInstanceCapacity' or
+        now().timestamp() + up_capacity_delay >= up_capacity_deadline
       no_log: true
       vars:
         ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Creating' | bench_color('progress') }} the instance…"
+        ansible_callback_diy_runner_retry_msg: >-
+          {% set result = ansible_callback_diy.result.output %}  {{ 'InsufficientInstanceCapacity' | bench_color('warning') }} ·
+          EC2 has no capacity for {{ up_launch_target }} ·
+          next attempt {{ result.attempts }}/{{ result.retries }} in {{ up_capacity_delay }}s ({{ up_capacity_minutes }} min limit)
         ansible_callback_diy_runner_on_failed_msg: ""
   rescue:
+    - name: launch-machine | Report the capacity retry limit
+      ansible.builtin.debug:
+        msg: "{{ 'Capacity retry limit reached.' | bench_color('warning') }}"
+      when: up_launch_code == 'InsufficientInstanceCapacity'
+
     - name: launch-machine | Clean up the failed launch
       ansible.builtin.include_tasks: clean-up-failed-launch.yml
 
