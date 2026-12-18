@@ -7,8 +7,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
 
-SYNC = Path(__file__).resolve().parents[1] / "ansible/playbooks/files/sync.py"
+
+INFRA = Path(__file__).resolve().parents[1]
+SYNC = INFRA / "ansible/playbooks/files/sync.py"
 
 
 class SyncTests(unittest.TestCase):
@@ -35,6 +38,37 @@ class SyncTests(unittest.TestCase):
         if index is not None:
             environment["GIT_INDEX_FILE"] = str(index)
         return subprocess.check_output(["git", *args], cwd=self.local, env=environment)
+
+    def test_snapshot_excludes_local_session_keys_and_terraform_workspace_files(self):
+        playbook = yaml.safe_load((INFRA / "ansible/playbooks/sync.yml").read_text())
+        task = next(task for task in playbook[0]["tasks"] if task["name"] == "Add the working tree to the snapshot index")
+        argv = task["ansible.builtin.command"]["argv"]
+
+        self.git("init", "--quiet")
+        for name in (
+            "infra/.sessions/zen/client_key",
+            "infra/terraform/terraform.tfstate.d/zen/terraform.tfstate",
+            "infra/terraform/terraform.tfstate.d/zen/sidecar",
+            "infra/terraform/bootstrap/terraform.tfstate.d/zen/terraform.tfstate",
+            "infra/terraform/bootstrap/terraform.tfstate.d/zen/sidecar",
+            "infra/terraform/main.tf",
+        ):
+            path = self.local / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+
+        for ignore_rules in (False, True):
+            with self.subTest(ignore_rules=ignore_rules):
+                paths = ["infra/terraform/main.tf"]
+                if ignore_rules:
+                    for name in (".gitignore", "terraform/.gitignore"):
+                        shutil.copyfile(INFRA / name, self.local / "infra" / name)
+                        paths.append(f"infra/{name}")
+
+                index = self.local.parent / "snapshot.index"
+                self.git("read-tree", "--empty", index=index)
+                self.git(*argv[1:], index=index)
+                self.assertEqual(self.git("ls-files", index=index).decode().splitlines(), sorted(paths))
 
     def test_stage_uses_the_captured_tree_after_checkout_changes(self):
         self.git("init", "--quiet")

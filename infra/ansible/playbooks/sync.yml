@@ -70,7 +70,7 @@
           - .
           - ":(exclude,glob)infra/[.]session*/**"
           - ":(exclude,glob)infra/terraform/**/terraform.tfstate*"
-          - ":(exclude,glob)infra/terraform/terraform.tfstate.d/**"
+          - ":(exclude,glob)infra/terraform/**/terraform.tfstate.d/**"
         chdir: "{{ bench_repository_dir }}"
       environment: "{{ sync_git_environment }}"
       changed_when: true
