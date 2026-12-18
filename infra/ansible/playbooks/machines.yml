@@ -15,7 +15,7 @@
         - name: Describe the instance types in the region
           ansible.builtin.import_tasks: ../tasks/read-instance-types.yml
           vars:
-            instance_type: ""
+            instance_types: []
 
         - name: Read the instance type offerings and default subnets
           ansible.builtin.import_tasks: ../tasks/read-machine-offerings.yml
@@ -30,7 +30,7 @@
         - name: Fetch the region's Linux On-Demand prices and CPU names
           ansible.builtin.import_tasks: ../tasks/read-on-demand-prices.yml
           vars:
-            pricing_instance_type: ""
+            instance_types: []
 
     - name: Report a failed Spot price lookup
       ansible.builtin.debug:

@@ -154,7 +154,7 @@ def on_demand_products(raw):
         name = attributes["instanceType"]
         rates = [
             Decimal(dimension["pricePerUnit"]["USD"])
-            for term in product["terms"].get("OnDemand", {}).values()
+            for term in product.get("terms", {}).get("OnDemand", {}).values()
             for dimension in term["priceDimensions"].values()
             if "USD" in dimension["pricePerUnit"]
         ]
@@ -199,6 +199,37 @@ def processor_colors(arch, cpu):
 
 def machine_architecture(spec):
     return next((arch for arch in ("arm64", "x86_64") if arch in spec["architectures"]), None)
+
+
+def valid_hardware(spec):
+    return (
+        isinstance(spec.get("type"), str) and isinstance(spec.get("architectures"), list) and machine_architecture(spec)
+        and isinstance(spec.get("metal"), bool) and isinstance(spec.get("vcpus"), int) and isinstance(spec.get("memory"), int)
+        and isinstance(spec.get("processor", "-"), str)
+    )
+
+
+def bench_saved_hardware(filename, instance_type):
+    path = Path(filename)
+    with suppress(OSError, ValueError, AttributeError, TypeError):
+        if not path.is_symlink():
+            spec = json.loads(path.read_bytes())
+            if spec.get("type") == instance_type and valid_hardware(spec):
+                return {instance_type: spec}
+    return {}
+
+
+def bench_instance_hardware(descriptions, pricing):
+    products = {}
+    with suppress(KeyError, ValueError, TypeError, AttributeError, InvalidOperation):
+        products = on_demand_products(pricing)
+    specs = {}
+    with suppress(KeyError, ValueError, TypeError, AttributeError):
+        for spec in json.loads(descriptions):
+            if valid_hardware(spec):
+                name = spec["type"]
+                specs[name] = {**spec, "processor": products.get(name, (None, "-"))[1]}
+    return specs
 
 
 def bench_session_hardware(spec, palette):
@@ -332,7 +363,7 @@ def bench_standard_usage(instances, pattern):
     return usage
 
 
-def bench_session_table(sessions, instances, prices, now, palette, *, cost_heading):
+def bench_session_table(sessions, instances, prices, now, palette, *, cost_heading, hardware=None):
     states = {item["id"]: item["state"] for item in instances or []}
     zones = {}
     for session in sessions.values():
@@ -379,6 +410,8 @@ def bench_session_table(sessions, instances, prices, now, palette, *, cost_headi
             cell = value.rjust(widths[column]) if column >= 5 else value.ljust(widths[column])
             cells.append(highlight(cell, palette.get(styles[column] if index else "heading"), bold=index == 0))
         lines.append("  ".join(cells))
+        if index and sessions[row[0]].get("instance_id") and row[1] != "-":
+            lines.append("  " + bench_session_hardware((hardware or {}).get(row[1]), palette))
     if not sessions:
         lines.append("No sessions recorded in this checkout. `make list-machines` shows available instance types.")
     else:
@@ -395,6 +428,8 @@ def bench_session_table(sessions, instances, prices, now, palette, *, cost_headi
 class FilterModule:
     def filters(self):
         return {
+            "bench_saved_hardware": bench_saved_hardware,
+            "bench_instance_hardware": bench_instance_hardware,
             "bench_session_hardware": bench_session_hardware,
             "bench_session_table": bench_session_table,
             "bench_standard_usage": bench_standard_usage,

@@ -44,7 +44,9 @@ bench_session_dir: "{{ bench_infra_dir }}/{{ '.session' if bench_legacy_session 
 bench_state_file_path: "{{ bench_terraform_dir }}/{{ '' if bench_legacy_session else 'terraform.tfstate.d/' ~ bench_session_name ~ '/' }}terraform.tfstate"
 bench_tfvars_file: "{{ bench_session_dir }}/terraform.tfvars.json"
 bench_hardware_file: "{{ bench_session_dir }}/hardware.json"
-bench_hardware_line: "{{ bench_hardware | bench_session_hardware(none | bench_palette) }}"
+bench_hardware_by_type: {}
+bench_hardware_line: >-
+  {{ bench_hardware | default(bench_hardware_by_type.get(bench_session_outputs.instance_type)) | bench_session_hardware(none | bench_palette) }}
 bench_extend_tfvars_file: "{{ bench_session_dir }}/extend.tfvars.json"
 bench_ssh_tfvars_file: "{{ bench_session_dir }}/ssh.tfvars.json"
 bench_client_key_file: "{{ bench_session_dir }}/client_key"

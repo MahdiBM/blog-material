@@ -1,35 +1,37 @@
 ---
 - name: read-session-hardware | Read the instance specifications saved at launch
   ansible.builtin.set_fact:
-    bench_hardware: "{{ lookup('ansible.builtin.file', bench_hardware_file, errors='ignore') | default('{}', true) | from_json }}"
-  when: bench_hardware is not defined
+    bench_hardware_by_type: >-
+      {{ bench_hardware_by_type | combine(bench_hardware_file | bench_saved_hardware(hardware_session.value.instance_type)) }}
+  loop: "{{ hardware_sessions if hardware_sessions is defined else [{'value': bench_session_outputs}] }}"
+  loop_control:
+    loop_var: hardware_session
+  when: hardware_session.value.instance_type is defined
   vars:
     ansible_callback_diy_runner_on_ok_msg: ""
 
-- name: read-session-hardware | Look up the instance type for sessions without saved specifications
-  when: bench_hardware.type | default('') != bench_session_outputs.instance_type
+- name: read-session-hardware | Look up instance types without saved specifications
+  when: instance_types | length > 0
   vars:
     ansible_callback_diy_runner_on_ok_msg: ""
-    instance_type: "{{ bench_session_outputs.instance_type }}"
+    requested_types: >-
+      {{ hardware_sessions | map(attribute='value.instance_type') | select('defined') | list
+         if hardware_sessions is defined else [bench_session_outputs.instance_type] }}
+    instance_types: "{{ requested_types | unique | reject('in', bench_hardware_by_type) | list }}"
   block:
     - name: read-session-hardware | Fetch the instance specifications
       ansible.builtin.import_tasks: read-instance-types.yml
 
-    - name: read-session-hardware | Look up the processor name
+    - name: read-session-hardware | Look up the processor names
       ansible.builtin.import_tasks: read-on-demand-prices.yml
       vars:
-        pricing_instance_type: "{{ instance_type }}"
         pricing_optional: true
       when: machines_descriptions.rc == 0
 
     - name: read-session-hardware | Record the available hardware details
       ansible.builtin.set_fact:
-        bench_hardware: "{{ spec | combine({'processor': processor}) if spec else {} }}"
+        bench_hardware_by_type: >-
+          {{ bench_hardware_by_type | combine(machines_descriptions.stdout | bench_instance_hardware(pricing)) }}
       vars:
-        spec: >-
-          {{ machines_descriptions.stdout | from_json | selectattr('type', 'equalto', instance_type) | first | default({})
-             if machines_descriptions.rc == 0 else {} }}
-        processor: >-
-          {{ (pricing_result.stdout | from_json).PriceList | map('from_json') | map(attribute='product.attributes')
-             | selectattr('instanceType', 'equalto', instance_type) | map(attribute='physicalProcessor') | first | default('-')
-             if pricing_result.rc | default(1) == 0 else '-' }}
+        pricing: "{{ pricing_result.stdout if pricing_result.rc | default(1) == 0 else '' }}"
+      when: machines_descriptions.rc == 0

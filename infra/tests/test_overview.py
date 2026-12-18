@@ -94,6 +94,9 @@ class SessionOverviewTests(unittest.TestCase):
         aws = self.root / "aws"
         aws.write_text(AWS)
         aws.chmod(0o700)
+        curl = self.root / "curl"
+        curl.write_text("#!/usr/bin/env bash\nexit 1\n")
+        curl.chmod(0o700)
         self.requests = self.root / "requests.jsonl"
         self.instances = [
             {"id": "i-spot", "state": "running", "type": "c9gd.medium", "market": "spot", "cores": 1, "threads": 1},
@@ -110,6 +113,16 @@ class SessionOverviewTests(unittest.TestCase):
             ],
         }
         shared = {"account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2a", "deadline_unix": 4102444800}
+        self.hardware = {
+            "c9gd.medium": {
+                "type": "c9gd.medium", "architectures": ["arm64"], "metal": False, "vcpus": 1,
+                "memory": 2048, "processor": "AWS Graviton5",
+            },
+            "c8i.large": {
+                "type": "c8i.large", "architectures": ["x86_64"], "metal": False, "vcpus": 2,
+                "memory": 4096, "processor": "Intel Xeon",
+            },
+        }
         self.sessions = {
             "spot-bench": {**shared, "instance_id": "i-spot", "instance_type": "c9gd.medium", "market": "spot", "hourly_price_usd": "0.1"},
             "demand-bench": {**shared, "instance_id": "i-demand", "instance_type": "c8i.large", "market": "on-demand", "hourly_price_usd": "0.2"},
@@ -121,7 +134,9 @@ class SessionOverviewTests(unittest.TestCase):
         result = subprocess.run(
             [
                 "ansible-playbook", "-i", "inventory/benchmark.yml", "playbooks/overview.yml", "-e",
-                json.dumps({"bench_known_sessions": sessions, "bench_aws_profile": "test-profile"}),
+                json.dumps({
+                    "bench_known_sessions": sessions, "bench_aws_profile": "test-profile", "bench_infra_dir": str(self.root),
+                }),
             ],
             cwd=ANSIBLE, text=True, capture_output=True,
             env={
@@ -137,10 +152,23 @@ class SessionOverviewTests(unittest.TestCase):
         self.assertEqual(result.returncode == 0, succeeds, output)
         return output
 
-    def operations(self):
+    def aws_requests(self):
         if not self.requests.exists():
             return []
-        return [" ".join(json.loads(request)[:2]) for request in self.requests.read_text().splitlines()]
+        return [json.loads(request) for request in self.requests.read_text().splitlines()]
+
+    def operations(self):
+        return [" ".join(request[:2]) for request in self.aws_requests()]
+
+    def save_hardware(self, name, instance_type):
+        directory = self.root / ".sessions" / name
+        directory.mkdir(parents=True)
+        (directory / "hardware.json").write_text(json.dumps(self.hardware[instance_type]))
+
+    def assert_hardware_line(self, output, name, details):
+        lines = output.splitlines()
+        row = next(index for index, line in enumerate(lines) if line.startswith(name + " "))
+        self.assertRegex(lines[row + 1], rf"^ +{details} · PMU: (full|full support unconfirmed)$")
 
     def test_empty_overview_skips_aws(self):
         output = self.run_overview({})
@@ -149,21 +177,70 @@ class SessionOverviewTests(unittest.TestCase):
         self.assertEqual(self.operations(), [])
 
     def test_one_on_demand_session_skips_spot_prices(self):
+        self.save_hardware("demand-bench", "c8i.large")
         output = self.run_overview({"demand-bench": self.sessions["demand-bench"]})
         self.assertRegex(output, r"demand-bench\s+c8i.large\s+On-Demand\s+us-east-2a\s+pending")
         self.assertIn("Estimated $0.2000 · Maximum $0.2000", output)
         self.assertEqual(self.operations(), ["sts get-caller-identity", "configure get", "ec2 describe-instances"])
 
     def test_combined_estimate_uses_the_spot_zone_and_excludes_stopped_instances(self):
+        for name, session in self.sessions.items():
+            self.save_hardware(name, session["instance_type"])
         output = self.run_overview(self.sessions)
         self.assertRegex(output, r"spot-bench\s+c9gd.medium\s+Spot\s+us-east-2a\s+running")
         self.assertRegex(output, r"stopped-bench\s+c8i.large\s+On-Demand\s+us-east-2a\s+stopped")
+        self.assert_hardware_line(output, "spot-bench", "AWS Graviton5 · arm64 · 1 vCPU · 2 GiB RAM")
+        self.assert_hardware_line(output, "demand-bench", "Intel Xeon · x86_64 · 2 vCPUs · 4 GiB RAM")
+        self.assert_hardware_line(output, "stopped-bench", "Intel Xeon · x86_64 · 2 vCPUs · 4 GiB RAM")
         self.assertLess(output.index("stopped-bench"), output.index("── COMBINED HOURLY INSTANCE COST"))
         self.assertIn("Estimated $0.2600 · Maximum $0.3000", output)
-        self.assertEqual(self.operations().count("ec2 describe-spot-price-history"), 1)
-        prices = json.loads(self.requests.read_text().splitlines()[-1])
+        self.assertEqual(self.operations(), [
+            "sts get-caller-identity", "configure get", "ec2 describe-instances", "ec2 describe-spot-price-history",
+        ])
+        prices = next(request for request in self.aws_requests() if request[:2] == ["ec2", "describe-spot-price-history"])
         self.assertEqual(prices[prices.index("--region") + 1], "us-east-2")
         self.assertEqual(prices[prices.index("--instance-types") + 1:prices.index("--product-descriptions")], ["c9gd.medium"])
+
+    def test_hardware_lookups_only_request_missing_instance_types(self):
+        self.save_hardware("spot-bench", "c9gd.medium")
+        spec = self.hardware["c8i.large"]
+        self.responses.update({
+            "ec2 describe-instance-types": [{key: value for key, value in spec.items() if key != "processor"}],
+            "pricing get-products": {"PriceList": [json.dumps({"product": {"attributes": {
+                "instanceType": spec["type"], "physicalProcessor": spec["processor"],
+            }}})]},
+        })
+        output = self.run_overview(self.sessions)
+        self.assert_hardware_line(output, "spot-bench", "AWS Graviton5 · arm64 · 1 vCPU · 2 GiB RAM")
+        self.assert_hardware_line(output, "demand-bench", "Intel Xeon · x86_64 · 2 vCPUs · 4 GiB RAM")
+        self.assert_hardware_line(output, "stopped-bench", "Intel Xeon · x86_64 · 2 vCPUs · 4 GiB RAM")
+        descriptions = [request for request in self.aws_requests() if request[:2] == ["ec2", "describe-instance-types"]]
+        prices = [request for request in self.aws_requests() if request[:2] == ["pricing", "get-products"]]
+        self.assertEqual(len(descriptions), 1)
+        self.assertEqual(descriptions[0][descriptions[0].index("--instance-types") + 1:], ["c8i.large"])
+        self.assertEqual(len(prices), 1)
+        filters = json.loads(prices[0][prices[0].index("--filters") + 1])
+        self.assertEqual([item["Value"] for item in filters if item["Field"] == "instanceType"], ["c8i.large"])
+
+    def test_hardware_lookup_failure_preserves_time_and_costs(self):
+        self.responses["ec2 describe-instance-types"] = {"error": "AccessDenied"}
+        output = self.run_overview({"demand-bench": self.sessions["demand-bench"]})
+        self.assertRegex(output, (
+            r"demand-bench\s+c8i\.large\s+On-Demand\s+us-east-2a\s+pending"
+            r"\s+\d+:\d\d:\d\d\s+\$0\.2000\s+\$0\.2000"
+        ))
+        self.assertIn("Estimated $0.2000 · Maximum $0.2000", output)
+        self.assertIn("ec2 describe-instance-types", self.operations())
+        self.assertNotIn("PMU:", output)
+
+    def test_incomplete_and_invalid_sessions_omit_saved_hardware(self):
+        self.save_hardware("incomplete-bench", "c8i.large")
+        self.save_hardware("invalid-bench", "c9gd.medium")
+        output = self.run_overview({"incomplete-bench": {}, "invalid-bench": {"invalid": True}})
+        self.assertRegex(output, r"incomplete-bench +(?:- +){3}incomplete")
+        self.assertRegex(output, r"invalid-bench +(?:- +){3}invalid state")
+        self.assertNotIn("PMU:", output)
+        self.assertEqual(self.operations(), [])
 
     def test_missing_spot_prices_leave_the_maximum_available(self):
         self.responses["ec2 describe-spot-price-history"] = []

@@ -166,7 +166,7 @@
         - name: Describe the instance type
           ansible.builtin.import_tasks: ../tasks/read-instance-types.yml
           vars:
-            instance_type: "{{ up_instance_type }}"
+            instance_types: ["{{ up_instance_type }}"]
 
         - name: Require a known instance type
           ansible.builtin.assert:
@@ -275,7 +275,7 @@
         - name: Fetch the On-Demand price
           ansible.builtin.import_tasks: ../tasks/read-on-demand-prices.yml
           vars:
-            pricing_instance_type: "{{ up_instance_type }}"
+            instance_types: ["{{ up_instance_type }}"]
 
         - name: Read the products
           ansible.builtin.set_fact:
@@ -540,6 +540,7 @@
   tasks:
     - name: Read the hardware details for the resumed session
       ansible.builtin.import_tasks: ../tasks/read-session-hardware.yml
+      when: bench_hardware is not defined
 
     - name: Show how to reach the instance
       ansible.builtin.debug:

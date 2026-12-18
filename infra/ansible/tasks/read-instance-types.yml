@@ -4,7 +4,7 @@
     argv: >-
       {{ ['aws', 'ec2', 'describe-instance-types', '--profile', bench_aws_profile,
           '--query', instance_query, '--output', 'json'] +
-         (['--instance-types', instance_type] if instance_type else []) }}
+         (['--instance-types'] + instance_types if instance_types else []) }}
   vars:
     instance_query: >-
       InstanceTypes[].{type: InstanceType, architectures: ProcessorInfo.SupportedArchitectures,
@@ -12,4 +12,4 @@
       spot: contains(SupportedUsageClasses, 'spot'), burstable: BurstablePerformanceSupported}
   register: machines_descriptions
   changed_when: false
-  failed_when: machines_descriptions.rc != 0 and not instance_type
+  failed_when: machines_descriptions.rc != 0 and not instance_types
