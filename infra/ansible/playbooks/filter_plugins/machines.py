@@ -1,6 +1,8 @@
 import json
 import re
+from calendar import monthrange
 from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 from math import inf
 from pathlib import Path
@@ -104,10 +106,61 @@ def has_full_pmu(name, metal, sizes):
     return metal or name in sizes or re.sub(r"^[a-z]+(?=\d)", "*", name) in sizes
 
 
-def bench_usd(hourly_price, hours=1, *, maximum=False):
-    amount = Decimal(str(hourly_price)) * int(hours)
+def rounded_usd(amount, *, maximum=False):
     rounding = ROUND_CEILING if maximum else ROUND_HALF_UP
-    return format(amount.quantize(Decimal("0.0001"), rounding=rounding), "f")
+    return amount.quantize(Decimal("0.0001"), rounding=rounding)
+
+
+def bench_usd(hourly_price, hours=1, *, maximum=False):
+    return format(rounded_usd(Decimal(str(hourly_price)) * int(hours), maximum=maximum), "f")
+
+
+def positive_price(value):
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", str(value)):
+        return None
+    price = Decimal(str(value))
+    return price if price > 0 else None
+
+
+def combined_price(first, second):
+    return first + second if first is not None and second is not None else None
+
+
+def hourly_price(price, *, approximate=False, maximum=False):
+    if price is None:
+        return "unavailable"
+    return f"{'~' if approximate else ''}${bench_usd(price, maximum=maximum)}/h"
+
+
+def additional_prices(session, start, hours=None):
+    prices = session.get("additional_prices") or {}
+    ipv4 = positive_price(prices.get("ipv4_hourly_usd"))
+    disk = positive_price(prices.get("disk_hourly_usd"))
+    gp3 = positive_price(prices.get("gp3_monthly_usd_per_gib"))
+    size = session.get("root_volume_size_gib")
+    if hours is None:
+        if gp3 and size:
+            disk = gp3 * size / (24 * monthrange(start.year, start.month)[1])
+        return disk, ipv4
+
+    if ipv4:
+        ipv4 *= hours
+    if not gp3 or not size:
+        return disk * hours if disk else None, ipv4
+
+    end = start + timedelta(hours=hours)
+    disk = Decimal(0)
+    while start < end:
+        days = monthrange(start.year, start.month)[1]
+        next_month = start.replace(day=1, hour=0, minute=0, second=0, microsecond=0) + timedelta(days=days)
+        stop = min(end, next_month)
+        disk += gp3 * size * int((stop - start).total_seconds()) / (days * 86400)
+        start = stop
+    return disk, ipv4
+
+
+def cost(price, *, maximum=False):
+    return "unavailable" if price is None else "$" + bench_usd(price, maximum=maximum)
 
 
 def bench_launch_error_code(stderr):
@@ -154,19 +207,61 @@ def bench_spot_offers(zones, spot_prices):
     }
 
 
+def on_demand_price(product, unit=None):
+    rates = [
+        dimension["pricePerUnit"]["USD"]
+        for term in product.get("terms", {}).get("OnDemand", {}).values()
+        for dimension in term["priceDimensions"].values()
+        if "USD" in dimension["pricePerUnit"] and (unit is None or dimension["unit"] == unit)
+    ]
+    return positive_price(rates[0]) if len(rates) == 1 else None
+
+
+def regional_price(raw, usage, unit):
+    with suppress(KeyError, ValueError, TypeError, AttributeError):
+        products = (json.loads(entry) for entry in json.loads(raw)["PriceList"])
+        product, = (item for item in products if item["product"]["attributes"]["usagetype"].rsplit("-", 1)[-1] == usage)
+        return on_demand_price(product, unit)
+    return None
+
+
+def bench_additional_prices(products):
+    gp3 = regional_price(products.get("AmazonEC2"), "EBS:VolumeUsage.gp3", "GB-Mo")
+    ipv4 = regional_price(products.get("AmazonVPC"), "PublicIPv4:InUseAddress", "Hrs")
+    return {
+        "gp3_monthly_usd_per_gib": format(gp3, "f") if gp3 else None,
+        "ipv4_hourly_usd": format(ipv4, "f") if ipv4 else None,
+    }
+
+
+def bench_price_services(sessions, instances=None):
+    states = {item["id"]: item["state"] for item in instances or []}
+    services = set()
+    for session in sessions:
+        state = states.get(session.get("instance_id")) if instances is not None else session.get("state", "running")
+        if state not in ("running", "pending", "stopped"):
+            continue
+        prices = session.get("additional_prices") or {}
+        if session.get("root_volume_size_gib") and not positive_price(prices.get("gp3_monthly_usd_per_gib")):
+            services.add("AmazonEC2")
+        if state != "stopped" and not positive_price(prices.get("ipv4_hourly_usd")):
+            services.add("AmazonVPC")
+    return sorted(services)
+
+
+def bench_priced_session(session, regional_prices):
+    saved = session.get("additional_prices") or {}
+    prices = {**regional_prices, **{key: value for key, value in saved.items() if positive_price(value)}}
+    return {**session, "additional_prices": prices}
+
+
 def on_demand_products(raw):
     products = {}
     for entry in json.loads(raw)["PriceList"]:
         product = json.loads(entry)
         attributes = product["product"]["attributes"]
         name = attributes["instanceType"]
-        rates = [
-            Decimal(dimension["pricePerUnit"]["USD"])
-            for term in product.get("terms", {}).get("OnDemand", {}).values()
-            for dimension in term["priceDimensions"].values()
-            if "USD" in dimension["pricePerUnit"]
-        ]
-        price = rates[0] if name not in products and len(rates) == 1 and rates[0] > 0 else None
+        price = on_demand_price(product) if name not in products else None
         products[name] = (price, attributes.get("physicalProcessor") or "-")
     return products
 
@@ -257,6 +352,99 @@ def bench_session_hardware(spec, palette):
     ))
 
 
+def hourly_costs(session, state, spot_price, now):
+    if state == "terminated":
+        return Decimal(0), Decimal(0), Decimal(0)
+    if state not in ("running", "pending", "stopped"):
+        return None, None, None
+    disk, ipv4 = additional_prices(session, now)
+    if state == "stopped":
+        return disk, disk, disk
+    on_demand = positive_price(session.get("hourly_price_usd"))
+    rate = spot_price if session.get("market") == "spot" else on_demand
+    extra = combined_price(disk, ipv4)
+    return combined_price(rate, extra), combined_price(on_demand, extra), extra
+
+
+def session_cost_rows(session, start, hours, rate, on_demand):
+    extra = combined_price(*additional_prices(session, start, hours))
+
+    def amounts(price, *, maximum=False):
+        instance = rounded_usd(price * hours, maximum=maximum) if price is not None else None
+        additional = rounded_usd(extra, maximum=maximum) if extra is not None else None
+        total = combined_price(instance, additional)
+        return tuple("unavailable" if amount is None else f"${amount:f}" for amount in (instance, additional, total))
+
+    return amounts(rate), amounts(on_demand, maximum=True)
+
+
+def bench_session_costs(session, current_spot, palette, added_hours=None):
+    hours = int(session["hours"])
+    spot = session["market"] == "spot"
+    on_demand = positive_price(session["hourly_price_usd"])
+    rate = positive_price(session.get("spot_hourly_price_usd", current_spot)) if spot else on_demand
+    now = datetime.now(UTC).replace(microsecond=0)
+    state = session.get("state")
+    size = session.get("root_volume_size_gib")
+    disk_label = f"{size} GiB gp3 disk" if size else "gp3 disk"
+    current = ""
+    if state:
+        estimate, maximum, _ = hourly_costs(session, state, rate, now)
+        if state == "stopped":
+            current = f"{disk_label} only · {hourly_price(estimate, approximate=True)}"
+        elif state == "terminated":
+            current = "Terminated · $0.0000/h"
+        elif state in ("running", "pending"):
+            current = f"Estimated {hourly_price(estimate)} · Maximum {hourly_price(maximum, maximum=True)}"
+            if state == "pending":
+                current += " (once running)"
+        else:
+            current = "Current hourly cost unavailable."
+        if state not in ("running", "pending"):
+            return {"current": current, "table": "", "alert": ""}
+
+    start = now
+    if session.get("deadline_unix"):
+        start = datetime.fromtimestamp(int(session["deadline_unix"]), UTC) - timedelta(hours=hours)
+    estimate_row, maximum_row = session_cost_rows(session, start, hours, rate, on_demand)
+    rows = [
+        ("", "Instance", "Disk + IPv4", "Total"),
+        ("Estimated", *estimate_row),
+        ("Maximum", *maximum_row),
+    ]
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    lines, alert = [], []
+    for (label, instance, additional, total), style in zip(rows, ("heading", "price", "limit")):
+        cells = [label.ljust(widths[0])]
+        for value, width, color in zip((instance, additional, total), widths[1:], (style, "additional", style)):
+            color = "warning" if value == "unavailable" else color
+            cells.append(highlight(value.rjust(width), palette.get(color), bold=True))
+        lines.append("  " + "    ".join(cells))
+        if label:
+            alert.append(f"{label} {total} (instance {instance}, disk + public IPv4 {additional})")
+
+    lines.append("")
+    if spot:
+        zone = session["availability_zone"]
+        lines.append(f"  Spot          {hourly_price(rate)}   {zone}")
+        alert.append(f"Spot price when scheduled in {zone}: {hourly_price(rate)}")
+    on_demand_rate = hourly_price(on_demand, maximum=spot)
+    lines.append(f"  On-Demand     {on_demand_rate}")
+    alert.append(f"On-Demand price: {on_demand_rate}")
+    disk, ipv4 = additional_prices(session, now)
+    details = f"{disk_label} {hourly_price(disk, approximate=True)} · Public IPv4 {hourly_price(ipv4)}"
+    lines.append("  " + highlight(details, palette.get("additional" if disk and ipv4 else "warning"), bold=True))
+    alert.append(details)
+    if added_hours is not None:
+        added_hours = int(added_hours)
+        added_start = start + timedelta(hours=hours - added_hours)
+        estimate, maximum = (row[-1] for row in session_cost_rows(session, added_start, added_hours, rate, on_demand))
+        added_estimate = highlight(estimate, palette.get("warning" if estimate == "unavailable" else "price"), bold=True)
+        added_maximum = highlight(maximum, palette.get("warning" if maximum == "unavailable" else "limit"), bold=True)
+        lines.append(f"  Added {added_hours} h     Estimated {added_estimate} · Maximum {added_maximum} (included above)")
+    return {"table": "\n".join(lines), "alert": "\n".join(alert), "current": current}
+
+
 def format_row(row, width, palette):
     name, arch, spot, interrupted, pmu, cpu, vcpus, memory, price = row
     machine = machine_name(f"{name:<20}", palette)
@@ -285,6 +473,7 @@ def benchmark_machines(descriptions, zones, spot_prices, pricing, region, option
     counter_sizes = set() if options["bare_metal"] else full_counter_sizes()
     interruptions = spot_interruptions(region)
     rows, trials, metals = [], [], []
+    burstable = False
     cpu_width = len("Processor")
     for spec in json.loads(descriptions):
         name = spec["type"]
@@ -304,6 +493,7 @@ def benchmark_machines(descriptions, zones, spot_prices, pricing, region, option
         if (options["bare_metal"] and not spec["metal"]) or (options["pmu"] and not full):
             continue
 
+        burstable = burstable or spec.get("burstable", False)
         price, cpu = products.get(name, (None, "-"))
         spot = Decimal(offers[name][0]["price"]) if spec["spot"] and name in offers else None
         if full and spot and price:
@@ -332,7 +522,18 @@ def benchmark_machines(descriptions, zones, spot_prices, pricing, region, option
     location = highlight(region, palette.get("value"), bold=True)
     help_command = highlight("./infra/list-machines.sh --help", palette.get("command"), bold=True)
     type_label = "type" if len(rows) == 1 else "types"
-    lines = [f"{location} · {len(rows)} Linux {type_label} · USD/hour per instance · {help_command}"]
+    lines = [f"{location} · {len(rows)} Linux {type_label} · USD/hour per instance · {help_command}", ""]
+    disk, ipv4 = additional_prices(options, datetime.now(UTC))
+    extra = combined_price(disk, ipv4)
+    style = palette.get("additional" if extra is not None else "warning")
+    lines.append(highlight(f"Additional costs per instance: {hourly_price(extra, approximate=True)}", style, bold=True))
+    lines.append(
+        f"  {options['root_volume_size_gib']} GiB gp3 disk {hourly_price(disk, approximate=True)}"
+        f" · Public IPv4 {hourly_price(ipv4)}"
+    )
+    if burstable:
+        lines.append(highlight("Burstable instances in Unlimited mode may incur surplus CPU credit charges.", palette.get("warning")))
+    lines.append("")
     if trials:
         trial_price, trial = min(trials)
         offer = highlight(f"${bench_usd(trial_price)}/h", palette.get("price"))
@@ -371,7 +572,8 @@ def bench_standard_usage(instances, pattern):
     return usage
 
 
-def bench_session_table(sessions, instances, prices, now, palette, *, cost_heading, hardware=None):
+def bench_session_table(sessions, instances, prices, now, palette, *, cost_heading, hardware=None, regional_prices=None):
+    current_time = datetime.fromtimestamp(now, UTC)
     states = {item["id"]: item["state"] for item in instances or []}
     zones = {}
     for session in sessions.values():
@@ -380,8 +582,9 @@ def bench_session_table(sessions, instances, prices, now, palette, *, cost_headi
     offers = bench_spot_offers(zones, prices)
     rates = {(kind, offer["zone"]): Decimal(offer["price"]) for kind, entries in offers.items() for offer in entries}
     rows = [("SESSION NAME", "TYPE", "MARKET", "ZONE", "STATE", "TIME LEFT", "EST./H", "MAX/H")]
-    estimated = maximum = Decimal(0)
-    missing_estimate = missing_maximum = False
+    estimated = maximum = additional = Decimal(0)
+    additional_label = "disk"
+    burstable = False
     for name, session in sessions.items():
         kind, zone = session.get("instance_type", "-"), session.get("availability_zone", "-")
         market = session.get("market", "-")
@@ -391,21 +594,25 @@ def bench_session_table(sessions, instances, prices, now, palette, *, cost_headi
         if session.get("invalid"):
             state = "invalid state"
         estimate = limit = remaining = "-"
-        if state in ("running", "pending") and session.get("hourly_price_usd") and session.get("deadline_unix"):
-            seconds = int(session["deadline_unix"]) - now
-            hours, remainder = divmod(seconds, 3600)
-            remaining = f"{hours:02}:{remainder // 60:02}:{remainder % 60:02}" if seconds > 0 else "passed"
-            cap = Decimal(str(session["hourly_price_usd"]))
-            rate = rates.get((kind, zone)) if market == "spot" else cap
-            maximum += cap
-            limit = "$" + bench_usd(cap, maximum=True)
+        if state in ("running", "pending", "stopped"):
+            session = bench_priced_session(session, regional_prices or {})
+            rate, cap, extra = hourly_costs(session, state, rates.get((kind, zone)), current_time)
+            if state != "stopped":
+                if session.get("deadline_unix"):
+                    seconds = int(session["deadline_unix"]) - now
+                    hours, remainder = divmod(seconds, 3600)
+                    remaining = f"{hours:02}:{remainder // 60:02}:{remainder % 60:02}" if seconds > 0 else "passed"
+                additional_label = "disk and public IPv4"
+                burstable = burstable or bool(re.match(r"^t[0-9]", kind))
+            additional = combined_price(additional, extra)
+            estimated = combined_price(estimated, rate)
+            maximum = combined_price(maximum, cap)
             if rate is not None:
-                estimated += rate
-                estimate = "$" + bench_usd(rate)
-            else:
-                missing_estimate = True
-        elif state not in ("terminated", "stopped"):
-            missing_estimate = missing_maximum = True
+                estimate = cost(rate)
+            if cap is not None:
+                limit = cost(cap, maximum=True)
+        elif state != "terminated":
+            estimated = maximum = additional = None
         rows.append((name, kind, market.title(), zone, state, remaining, estimate, limit))
 
     widths = [max(map(len, column)) for column in zip(*rows)]
@@ -423,12 +630,16 @@ def bench_session_table(sessions, instances, prices, now, palette, *, cost_headi
     if not sessions:
         lines.append("No sessions recorded in this checkout. `make list-machines` shows available instance types.")
     else:
-        total = "unavailable" if missing_estimate else "$" + bench_usd(estimated)
-        cap = "unavailable" if missing_maximum else "$" + bench_usd(maximum, maximum=True)
-        total = highlight(total, palette.get("warning" if missing_estimate else "price"), bold=True)
-        cap = highlight(cap, palette.get("limit"), bold=True)
+        total = highlight(cost(estimated), palette.get("warning" if estimated is None else "price"), bold=True)
+        cap = highlight(cost(maximum, maximum=True), palette.get("warning" if maximum is None else "limit"), bold=True)
         lines.extend(("", cost_heading))
         lines.append(f"  Estimated {total} · Maximum {cap}")
+        if additional is None:
+            lines.append(highlight("  Disk + public IPv4 cost unavailable.", palette.get("warning")))
+        elif additional:
+            lines.append(highlight(f"  Includes ~{cost(additional)} for {additional_label}.", palette.get("additional"), bold=True))
+        if burstable:
+            lines.append(highlight("  Excludes any surplus CPU credits for burstable instances.", palette.get("warning")))
         lines.append("For details, run `make status ARGS='-n <name>'`.")
     return "\n".join(lines)
 
@@ -436,9 +647,13 @@ def bench_session_table(sessions, instances, prices, now, palette, *, cost_headi
 class FilterModule:
     def filters(self):
         return {
+            "bench_additional_prices": bench_additional_prices,
+            "bench_price_services": bench_price_services,
+            "bench_priced_session": bench_priced_session,
             "bench_saved_hardware": bench_saved_hardware,
             "bench_instance_hardware": bench_instance_hardware,
             "bench_session_hardware": bench_session_hardware,
+            "bench_session_costs": bench_session_costs,
             "bench_session_table": bench_session_table,
             "bench_standard_usage": bench_standard_usage,
             "bench_launch_error_code": bench_launch_error_code,

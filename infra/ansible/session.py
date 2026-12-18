@@ -40,6 +40,21 @@ def state_file(name):
     return (TERRAFORM if name == "default" else WORKSPACES / name) / "terraform.tfstate"
 
 
+def legacy_root_volume_size(resources, instance_id):
+    for resource in resources:
+        if resource["mode"] != "managed" or resource.get("module"):
+            continue
+        if resource.get("type") != "aws_instance" or resource.get("name") != "bench":
+            continue
+        for instance in resource["instances"]:
+            attributes = instance.get("attributes") or {}
+            if instance.get("deposed") or attributes.get("id") != instance_id:
+                continue
+            devices = attributes.get("root_block_device") or []
+            if len(devices) == 1:
+                return devices[0].get("volume_size")
+
+
 def session_record(name):
     state = state_file(name)
     folder = directory(name)
@@ -57,10 +72,14 @@ def session_record(name):
         record = {
             key: outputs[key]["value"]
             for key in ("session_name", "account_id", "region", "instance_id", "instance_type", "market",
-                        "availability_zone", "deadline_unix", "hourly_price_usd")
+                        "availability_zone", "deadline_unix", "hourly_price_usd", "root_volume_size_gib", "additional_prices")
             if key in outputs
         }
-    except (KeyError, ValueError, TypeError, OSError) as error:
+        if "root_volume_size_gib" not in record and record.get("instance_id"):
+            size = legacy_root_volume_size(data["resources"], record["instance_id"])
+            if size:
+                record["root_volume_size_gib"] = size
+    except (KeyError, ValueError, TypeError, AttributeError, OSError) as error:
         raise SessionError(f"Cannot read the Terraform state for `{name}` at {state}. Restore it before continuing.") from error
     if record.get("session_name", "default" if "instance_id" in record else name) != name:
         raise SessionError(f"The Terraform state in `{name}` belongs to another session. Check {state}.")
@@ -205,6 +224,7 @@ def check_selection(target, options, arguments=()):
         )
 
     check_bootstrap(target)
+    return record
 
 
 def prepare(*targets):
@@ -340,11 +360,13 @@ def run(target, arguments):
         return
     name = options["session_name"]
     with lock("project", shared=True), lock(f"session-{name}"):
-        check_selection(target, options, arguments)
+        record = check_selection(target, options, arguments)
         prepare("ansible-dependencies", "session-init")
         if target == "down":
             return down(name, native)
         extra = {"bench_options": options}
+        if target in ("up", "extend", "status") and record and "root_volume_size_gib" in record:
+            extra["bench_recorded_volume_size_gib"] = record["root_volume_size_gib"]
         if target == "up":
             extra["interactive"] = sys.stdin.isatty()
         if target in ("up", "sync"):

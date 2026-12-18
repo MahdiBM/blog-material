@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from infra.ansible.playbooks.filter_plugins import machines
+from infra.tests.test_offers import price_list
 
 
 INFRA = Path(__file__).resolve().parents[1]
@@ -23,6 +24,10 @@ if "--profile" not in arguments or arguments[arguments.index("--profile") + 1] !
     sys.exit("Expected fake AWS profile")
 operation = " ".join(arguments[:2])
 responses = json.loads(os.environ["TEST_AWS_RESPONSES"])
+if operation == "pricing get-products":
+    service = arguments[arguments.index("--service-code") + 1]
+    if operation + " " + service in responses:
+        operation += " " + service
 if operation not in responses:
     sys.exit("Unexpected fake AWS request: " + operation)
 response = responses[operation]
@@ -112,7 +117,10 @@ class SessionOverviewTests(unittest.TestCase):
                 {"type": "c9gd.medium", "zone": "us-east-2b", "price": "0.01"},
             ],
         }
-        shared = {"account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2a", "deadline_unix": 4102444800}
+        shared = {
+            "account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2a", "deadline_unix": 4102444800,
+            "additional_prices": {"disk_hourly_usd": "0.002150537634408602150537634409", "ipv4_hourly_usd": "0.005"},
+        }
         self.hardware = {
             "c9gd.medium": {
                 "type": "c9gd.medium", "architectures": ["arm64"], "metal": False, "vcpus": 1,
@@ -173,27 +181,28 @@ class SessionOverviewTests(unittest.TestCase):
     def test_empty_overview_skips_aws(self):
         output = self.run_overview({})
         self.assertIn("No sessions recorded in this checkout.", output)
-        self.assertNotIn("── COMBINED HOURLY INSTANCE COST", output)
+        self.assertNotIn("── COMBINED HOURLY COST", output)
         self.assertEqual(self.operations(), [])
 
     def test_one_on_demand_session_skips_spot_prices(self):
         self.save_hardware("demand-bench", "c8i.large")
         output = self.run_overview({"demand-bench": self.sessions["demand-bench"]})
         self.assertRegex(output, r"demand-bench\s+c8i.large\s+On-Demand\s+us-east-2a\s+pending")
-        self.assertIn("Estimated $0.2000 · Maximum $0.2000", output)
+        self.assertIn("Estimated $0.2072 · Maximum $0.2072", output)
         self.assertEqual(self.operations(), ["sts get-caller-identity", "configure get", "ec2 describe-instances"])
 
-    def test_combined_estimate_uses_the_spot_zone_and_excludes_stopped_instances(self):
+    def test_combined_estimate_uses_the_spot_zone_and_only_bills_disk_when_stopped(self):
         for name, session in self.sessions.items():
             self.save_hardware(name, session["instance_type"])
         output = self.run_overview(self.sessions)
         self.assertRegex(output, r"spot-bench\s+c9gd.medium\s+Spot\s+us-east-2a\s+running")
-        self.assertRegex(output, r"stopped-bench\s+c8i.large\s+On-Demand\s+us-east-2a\s+stopped")
+        self.assertRegex(output, r"stopped-bench\s+c8i.large\s+On-Demand\s+us-east-2a\s+stopped\s+-\s+\$0\.0022\s+\$0\.0022")
         self.assert_hardware_line(output, "spot-bench", "AWS Graviton5 · arm64 · 1 vCPU · 2 GiB RAM")
         self.assert_hardware_line(output, "demand-bench", "Intel Xeon · x86_64 · 2 vCPUs · 4 GiB RAM")
         self.assert_hardware_line(output, "stopped-bench", "Intel Xeon · x86_64 · 2 vCPUs · 4 GiB RAM")
-        self.assertLess(output.index("stopped-bench"), output.index("── COMBINED HOURLY INSTANCE COST"))
-        self.assertIn("Estimated $0.2600 · Maximum $0.3000", output)
+        self.assertLess(output.index("stopped-bench"), output.index("── COMBINED HOURLY COST"))
+        self.assertIn("Estimated $0.2765 · Maximum $0.3165", output)
+        self.assertIn("Includes ~$0.0165 for disk and public IPv4", output)
         self.assertEqual(self.operations(), [
             "sts get-caller-identity", "configure get", "ec2 describe-instances", "ec2 describe-spot-price-history",
         ])
@@ -227,9 +236,9 @@ class SessionOverviewTests(unittest.TestCase):
         output = self.run_overview({"demand-bench": self.sessions["demand-bench"]})
         self.assertRegex(output, (
             r"demand-bench\s+c8i\.large\s+On-Demand\s+us-east-2a\s+pending"
-            r"\s+\d+:\d\d:\d\d\s+\$0\.2000\s+\$0\.2000"
+            r"\s+\d+:\d\d:\d\d\s+\$0\.2072\s+\$0\.2072"
         ))
-        self.assertIn("Estimated $0.2000 · Maximum $0.2000", output)
+        self.assertIn("Estimated $0.2072 · Maximum $0.2072", output)
         self.assertIn("ec2 describe-instance-types", self.operations())
         self.assertNotIn("PMU:", output)
 
@@ -245,7 +254,38 @@ class SessionOverviewTests(unittest.TestCase):
     def test_missing_spot_prices_leave_the_maximum_available(self):
         self.responses["ec2 describe-spot-price-history"] = []
         output = self.run_overview(self.sessions)
-        self.assertIn("Estimated unavailable · Maximum $0.3000", output)
+        self.assertIn("Estimated unavailable · Maximum $0.3165", output)
+
+    def test_missing_additional_prices_do_not_undercount_a_mixed_group(self):
+        del self.sessions["demand-bench"]["additional_prices"]
+        output = self.run_overview(self.sessions)
+        self.assertIn("Estimated unavailable · Maximum unavailable", output)
+        self.assertIn("Disk + public IPv4 cost unavailable", output)
+        self.assertIn("$0.0672", output)
+
+    def test_overview_recovers_missing_prices_once_for_different_disk_sizes(self):
+        for name, session in self.sessions.items():
+            self.save_hardware(name, session["instance_type"])
+            session["root_volume_size_gib"] = 20 if name == "spot-bench" else 32
+            del session["additional_prices"]
+        self.responses.update({
+            "pricing get-products AmazonEC2": price_list(("USE2-EBS:VolumeUsage.gp3", "GB-Mo", "0.08")),
+            "pricing get-products AmazonVPC": price_list(("USE2-PublicIPv4:InUseAddress", "Hrs", "0.005")),
+        })
+        output = self.run_overview(self.sessions)
+        self.assertNotIn("unavailable", output)
+        self.assertRegex(output, r"spot-bench\s+.*\$0\.067[2-4]\s+\$0\.107[2-4]")
+        self.assertRegex(output, r"stopped-bench\s+.*\$0\.003[4-8]\s+\$0\.003[5-9]")
+        self.assertEqual(self.operations().count("pricing get-products"), 2)
+
+    def test_stopped_and_terminated_sessions_only_need_the_stopped_disk_price(self):
+        self.instances[0]["state"] = "terminated"
+        del self.sessions["spot-bench"]["additional_prices"]
+        stopped = self.sessions["stopped-bench"]
+        stopped["additional_prices"] = {"disk_hourly_usd": "0.00215", "ipv4_hourly_usd": None}
+        output = self.run_overview({"stopped-bench": stopped, "spot-bench": self.sessions["spot-bench"]})
+        self.assertIn("Estimated $0.0022 · Maximum $0.0022", output)
+        self.assertIn("Includes ~$0.0022 for disk.", output)
 
     def test_missing_region_stops_before_listing_instances(self):
         self.responses["configure get"] = ""

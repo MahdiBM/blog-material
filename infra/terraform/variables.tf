@@ -20,6 +20,17 @@ variable "instance_type" {
   }
 }
 
+variable "root_volume_size_gib" {
+  type     = number
+  default  = 20
+  nullable = false
+
+  validation {
+    condition     = var.root_volume_size_gib == floor(var.root_volume_size_gib) && var.root_volume_size_gib >= 8 && var.root_volume_size_gib <= 65536
+    error_message = "root_volume_size_gib must be a whole number from 8 to 65536."
+  }
+}
+
 variable "hours" {
   type = number
 
@@ -50,6 +61,15 @@ variable "hourly_price_usd" {
     condition     = can(regex("^[0-9]+(\\.[0-9]+)?$", var.hourly_price_usd))
     error_message = "hourly_price_usd must be a plain decimal number, for example 1.234."
   }
+}
+
+variable "additional_prices" {
+  type = object({
+    disk_hourly_usd         = optional(string)
+    gp3_monthly_usd_per_gib = optional(string)
+    ipv4_hourly_usd         = optional(string)
+  })
+  default = null
 }
 
 variable "alert_cost_summary" {

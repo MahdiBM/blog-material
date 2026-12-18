@@ -26,6 +26,7 @@ STYLES = {
     "value": "blue",
     "success": "green",
     "price": "green",
+    "additional": "mint",
     "limit": "yellow",
     "warning": "yellow",
     "error": "red",

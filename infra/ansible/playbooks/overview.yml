@@ -43,6 +43,12 @@
             spot_price_types: "{{ overview_spot_types }}"
           when: overview_spot_types | length > 0
 
+    - name: Look up missing disk and public IPv4 prices
+      ansible.builtin.import_tasks: ../tasks/read-additional-prices.yml
+      vars:
+        pricing_services: "{{ overview_instances | bench_price_services(bench_project_instances.stdout | from_json) }}"
+      when: bench_project_instances.rc | default(1) == 0
+
     - name: Show all sessions and their combined hourly costs
       ansible.builtin.debug:
         msg: >-
@@ -51,4 +57,5 @@
              bench_spot_prices.stdout if bench_spot_prices.rc | default(1) == 0 else '[]',
              now().timestamp() | int, none | bench_palette,
              hardware=bench_hardware_by_type,
-             cost_heading='COMBINED HOURLY INSTANCE COST' | bench_heading) }}
+             regional_prices=bench_regional_prices | default({}),
+             cost_heading='COMBINED HOURLY COST' | bench_heading) }}

@@ -34,6 +34,14 @@ output "hourly_price_usd" {
   value = var.hourly_price_usd
 }
 
+output "root_volume_size_gib" {
+  value = aws_instance.bench.root_block_device[0].volume_size
+}
+
+output "additional_prices" {
+  value = var.additional_prices
+}
+
 output "alert_cost_summary" {
   value = var.alert_cost_summary
 }

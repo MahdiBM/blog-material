@@ -66,7 +66,7 @@ resource "aws_instance" "bench" {
 
   root_block_device {
     volume_type           = "gp3"
-    volume_size           = module.constants.root_volume_size_gib
+    volume_size           = var.root_volume_size_gib
     encrypted             = true
     delete_on_termination = true
   }
@@ -76,7 +76,7 @@ resource "aws_instance" "bench" {
   }
 
   lifecycle {
-    ignore_changes = [ami, user_data]
+    ignore_changes = [ami, user_data, root_block_device[0].volume_size]
 
     precondition {
       condition     = !strcontains(terraform.workspace, ".-") && !strcontains(terraform.workspace, "-.")

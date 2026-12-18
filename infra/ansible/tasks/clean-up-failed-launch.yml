@@ -73,6 +73,7 @@
       {{ 'Verified' | bench_color('success') }} that no session resources remain.
       {% if up_launch_code in ['InsufficientInstanceCapacity', 'SpotMaxPriceTooLow', 'Unsupported'] %}
 
+      Your options are:
       {% if up_launch_code == 'InsufficientInstanceCapacity' %}
       - Retry later with `{{ 'up' | bench_command }}`.
       {% if up_market == 'spot' %}

@@ -61,6 +61,10 @@
           {{ up_usage }}
         quiet: true
 
+    - name: Read the benchmark configuration for the new session
+      ansible.builtin.import_tasks: ../tasks/read-config.yml
+      when: not up_resume
+
     - name: Check the AWS login
       ansible.builtin.import_tasks: ../tasks/check-aws-login.yml
 
@@ -389,16 +393,10 @@
               hours: "{{ up_hours }}"
               market: "{{ up_market }}"
               hourly_price_usd: "{{ up_hourly_price_usd }}"
+              root_volume_size_gib: "{{ bench_root_volume_size_gib }}"
               instance_type: "{{ up_instance_type }}"
               availability_zone: "{{ up_availability_zone | default('') }}"
               spot_hourly_price_usd: "{{ up_spot_offer.price | default(none) }}"
-
-        - name: Warn about burstable instances
-          ansible.builtin.debug:
-            msg: >-
-              WARNING: {{ up_instance_type }} is a burstable (T) type. CPU credits can affect benchmark results.
-              In Unlimited mode AWS may bill surplus credits on top of the maximum below. See infra/README.md.
-          when: up_burstable
 
         - name: Show the price before creating anything
           ansible.builtin.debug:
@@ -460,8 +458,10 @@
               account_id: "{{ bench_account_id }}"
               region: "{{ bench_region }}"
               instance_type: "{{ up_instance_type }}"
+              root_volume_size_gib: "{{ bench_root_volume_size_gib }}"
               hours: "{{ up_hours | int }}"
               hourly_price_usd: "{{ up_hourly_price_usd }}"
+              additional_prices: "{{ bench_additional_prices }}"
               alert_cost_summary: "{{ bench_alert_cost_summary }}"
               market: "{{ up_market }}"
               availability_zone: "{{ up_availability_zone | default(up_zone | default(none, true)) }}"

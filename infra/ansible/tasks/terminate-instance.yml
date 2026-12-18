@@ -9,7 +9,7 @@
   block:
     - name: terminate-instance | Request termination of the session's instance
       ansible.builtin.command:
-        argv: "{{ ['aws', 'ec2', 'terminate-instances'] + terminate_arguments }}"
+        argv: "{{ ['aws', 'ec2', 'terminate-instances', '--skip-os-shutdown'] + terminate_arguments }}"
       changed_when: true
       vars:
         ansible_callback_diy_runner_on_ok_msg: "  {{ 'Waiting' | bench_color('progress') }} for EC2 to confirm termination (may take minutes)…"

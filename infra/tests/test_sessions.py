@@ -53,6 +53,31 @@ class SessionTests(unittest.TestCase):
             "resources": [{"mode": "managed", "instances": [{}]}],
         }))
 
+    def test_session_record_preserves_partial_prices_and_accepts_older_sessions(self):
+        prices = {"disk_hourly_usd": "0.002150537634408602150537634409", "ipv4_hourly_usd": None}
+        self.record("arm", additional_prices=prices)
+        self.record("default")
+        self.assertEqual(session.session_record("arm")["additional_prices"], prices)
+        self.assertNotIn("additional_prices", session.session_record("default"))
+
+    def test_existing_sessions_use_the_recorded_root_disk_even_without_a_size_output(self):
+        self.record("default")
+        state = session.state_file("default")
+        data = json.loads(state.read_text())
+        data["resources"] = [{
+            "mode": "managed", "type": "aws_instance", "name": "bench",
+            "instances": [
+                {"attributes": {"id": "i-default", "root_block_device": [{"volume_size": 30}]}},
+                {"attributes": {"id": "i-other", "root_block_device": [{"volume_size": 32}]}},
+            ],
+        }]
+        state.write_text(json.dumps(data))
+        self.assertEqual(session.overview_records()["default"]["root_volume_size_gib"], 30)
+        session.run("status", ["-n", "default"])
+        self.assertEqual(json.loads(self.commands.call_args.args[0][-1])["bench_recorded_volume_size_gib"], 30)
+        self.record("arm", root_volume_size_gib=32)
+        self.assertEqual(session.session_record("arm")["root_volume_size_gib"], 32)
+
     def test_new_launch_selects_only_its_workspace_and_separates_native_flags(self):
         self.record("default")
         self.record("instance-c9g")

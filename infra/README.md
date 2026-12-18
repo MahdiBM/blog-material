@@ -173,8 +173,8 @@ make status ARGS='--name instance-c9gd'
   - Pass e.g. `ARGS='--zone us-east-2b'` to `make up` to explicitly choose a zone.
 - If EC2 reports insufficient instance capacity, `make up` retries for up to 4 minutes.
 - See [EC2 Instance Types](https://aws.amazon.com/ec2/instance-types/) for all `--type` options that AWS offers.
-- `make up` will always print the estimated and maximum total session cost for the instance (like `make status ARGS='--name <the-name>'`) when creating a new one.
-  - Disk, public IPv4 and any surplus CPU credits are not included. See [Costs Overview](#costs-overview).
+- `make up`, `make status` and `make extend` include the root disk and public IPv4 address in the estimated and maximum costs.
+  - Surplus CPU credits, data transfer and alerts are excluded. See [Costs Overview](#costs-overview).
 - Each instance costs according to its spec. The cost can widely vary, from $0.01/hour or less, to ~$2.5+/hour for bare "metal" instances and higher.
 - `make down` lists the session names in this checkout. Press Enter to remove them all or Ctrl+C to cancel.
   - Use `make down ARGS='--name <the-name>'` to remove one session or `make down ARGS='--all-sessions'` to remove them all without prompting.
@@ -239,7 +239,7 @@ This removes the alerts, email subscription, budget, shared schedule group and s
 - SNS subscription sends alerts to you; see below.
   - `make up` requires that the SNS topic has a confirmed subscription for `alerts_email` in `terraform.tfvars.json` (i.e. you've confirmed the email AWS sends to you).
 - Each named session has its own instance and schedule group. All sessions share one alerts topic and monthly budget.
-- The instance type and the estimated and maximum total session costs for the instance are printed by `make up`.
+- `make up` prints the instance type and approximate session costs before launching the instance.
 - Instances start with 1 to 30 hours lifetime, 1 by default.
   - `make extend` can add more hours, capped at 30 hours remaining.
 - The instance will try to power off and terminate itself at the deadline to stop the bills.
@@ -336,8 +336,11 @@ The setup creates a `mahdibm-materials-scheduler` role which is assumed only by 
 
 - **EC2 instance**: the price that `make up` prints.
   - See [EC2 Spot pricing](https://aws.amazon.com/ec2/spot/pricing/) or [EC2 On-Demand pricing](https://aws.amazon.com/ec2/pricing/on-demand/) if you used `--market on-demand` for more info.
-- **Root disk**: 20 GiB gp3, ~$0.002 / hour on `us-east-2`. See [EBS pricing](https://aws.amazon.com/ebs/pricing/).
+- **Root disk**: 20 GiB gp3 by default, ~$0.0022 / hour on `us-east-2`. See [EBS pricing](https://aws.amazon.com/ebs/pricing/).
+  - Use `root_volume_size_gib` in [config.json](config.json) to modify the disk size.
 - **Public IPv4 address**: $0.005 per hour. See [AWS price list for VPC in us-east-2](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonVPC/current/us-east-2/index.json).
+- **Surplus CPU credits** may cost extra on [burstable (t) instances in Unlimited mode](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode-concepts.html).
+- **Data transfer** to the internet is [free for the first 100 GB per month](https://aws.amazon.com/ec2/pricing/on-demand/), shared across AWS services and regions.
 - **The alerts**: free if you stay within their generous limits.
   - SNS: 1,000 emails per month for free, then $2.00 per 100,000. See [AWS price list for SNS in us-east-2](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonSNS/current/us-east-2/index.json).
   - Scheduler: 14 million invocations per month for free. See [EventBridge pricing](https://aws.amazon.com/eventbridge/pricing/).

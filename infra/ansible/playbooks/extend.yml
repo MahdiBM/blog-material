@@ -139,7 +139,7 @@
     - name: Estimate the additional cost and the new session total
       ansible.builtin.import_tasks: ../tasks/estimate-session-cost.yml
       vars:
-        cost_inputs: "{{ bench_session_outputs | combine({'hours': extend_total_hours}) }}"
+        cost_inputs: "{{ bench_session_outputs | combine({'hours': extend_total_hours, 'deadline_unix': extend_new_deadline_unix}) }}"
         cost_added_hours: "{{ undef() if extend_finalizing else extend_hours }}"
 
     - name: Finish checking the already recorded extension
@@ -177,6 +177,7 @@
       vars:
         extended_session:
           hours: "{{ extend_total_hours | int }}"
+          additional_prices: "{{ bench_additional_prices }}"
           alert_cost_summary: "{{ bench_alert_cost_summary }}"
 
     - name: Move the deadline with Terraform

@@ -53,6 +53,8 @@
 
     - name: Estimate the session cost
       ansible.builtin.import_tasks: ../tasks/estimate-session-cost.yml
+      vars:
+        cost_inputs: "{{ bench_session_outputs | combine({'state': bench_instance_state}) }}"
 
     - name: Read the session's hardware details
       ansible.builtin.import_tasks: ../tasks/read-session-hardware.yml

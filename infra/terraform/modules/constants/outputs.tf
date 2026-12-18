@@ -85,10 +85,6 @@ output "ubuntu_release" {
   value = local.ubuntu_release
 }
 
-output "root_volume_size_gib" {
-  value = local.root_volume_size_gib
-}
-
 output "max_hours" {
   value = local.max_hours
 }

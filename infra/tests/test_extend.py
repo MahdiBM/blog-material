@@ -6,6 +6,7 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from infra.tests.test_offers import price_list
 from infra.tests.test_preflight import ANSIBLE, AWS
 
 
@@ -38,7 +39,7 @@ class ExtendTests(unittest.TestCase):
         self.saved = self.root / "terraform.tfvars.json"
         self.marker = self.root / "extend.tfvars.json"
 
-    def run_extend(self, *, saved_hours, aws_hours, succeed, marker_hours=None, schedule_matches=True):
+    def run_extend(self, *, saved_hours, aws_hours, succeed, marker_hours=None, schedule_matches=True, legacy_disk=None):
         self.saved.write_text(json.dumps({"hours": saved_hours, "ssh_cidrs": ["192.0.2.1/32"]}))
         if marker_hours is not None:
             self.marker.write_text(json.dumps({"hours": marker_hours, "ssh_cidrs": ["192.0.2.2/32"]}))
@@ -48,6 +49,7 @@ class ExtendTests(unittest.TestCase):
             "account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2a",
             "instance_id": "i-bench", "instance_type": "c9gd.medium", "public_ip": "192.0.2.3",
             "hours": aws_hours, "market": "on-demand", "hourly_price_usd": "0.05",
+            "additional_prices": {"disk_hourly_usd": "0.002150537634408602150537634409", "ipv4_hourly_usd": "0.005"},
             "deadline_unix": int(deadline.timestamp()), "deadline_calendar": deadline.strftime("%Y-%m-%d %H:%M:%S"),
         }
         responses = {
@@ -71,6 +73,11 @@ class ExtendTests(unittest.TestCase):
             "bench_session_dir": str(self.root),
             "ansible_ssh_executable": str(self.root / "ssh"),
         }
+        if legacy_disk:
+            variables["bench_recorded_volume_size_gib"] = legacy_disk
+            del outputs["additional_prices"]
+            responses["get-products AmazonEC2"] = price_list(("USE2-EBS:VolumeUsage.gp3", "GB-Mo", "0.08"))
+            responses["get-products AmazonVPC"] = price_list(("USE2-PublicIPv4:InUseAddress", "Hrs", "0.005"))
         result = subprocess.run(
             [
                 "ansible-playbook", "-i", "inventory/benchmark.yml", "-i", str(self.inventory),
@@ -124,4 +131,12 @@ class ExtendTests(unittest.TestCase):
                 output = self.run_extend(saved_hours=2, aws_hours=aws_hours, marker_hours=marker_hours, succeed=False)
                 self.assertIn(message, output)
                 self.assertIn("TOTAL SESSION COST · 3 h", output)
+                self.assertRegex(output, r"Estimated\s+\$0\.1500\s+\$0\.0215\s+\$0\.1715")
+                self.assertRegex(output, r"Added 1 h\s+Estimated \$0\.0572 · Maximum \$0\.0572")
                 self.assertIn("Could not reach the instance", output)
+
+    def test_extension_prices_the_recorded_disk_when_legacy_outputs_lack_size_and_rates(self):
+        output = self.run_extend(saved_hours=2, aws_hours=2, succeed=False, legacy_disk=30)
+        self.assertRegex(output, r"30 GiB gp3 disk ~\$0\.003[2-6]/h · Public IPv4 \$0\.0050/h")
+        self.assertNotIn("unavailable", output)
+        self.assertIn("Could not reach the instance", output)

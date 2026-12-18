@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from infra.tests.test_offers import price_list
+
 
 ANSIBLE = Path(__file__).resolve().parents[1] / "ansible"
 AWS = """#!/usr/bin/env python3
@@ -18,6 +20,10 @@ operation = sys.argv[2]
 responses = json.loads(os.environ["TEST_RESPONSES"])
 if operation == "describe-instances" and "--instance-ids" in sys.argv and "termination" in responses:
     operation = "termination"
+if operation == "get-products":
+    service = sys.argv[sys.argv.index("--service-code") + 1]
+    if operation + " " + service in responses:
+        operation += " " + service
 for fragment in json.loads(os.environ["TEST_AWS_ARGUMENTS"]).get(operation, []):
     if not any(fragment in argument for argument in sys.argv[3:]):
         sys.exit("Missing AWS argument: " + fragment)
@@ -40,7 +46,7 @@ print(response if isinstance(response, str) else json.dumps(response))
 """
 CAPACITY_ERROR = (
     "Error: creating EC2 Instance: operation error EC2: RunInstances, "
-    "api error Server.InsufficientInstanceCapacity: test 192.0.2.1"
+    "exceeded maximum number of attempts, 3, api error Server.InsufficientInstanceCapacity: test 192.0.2.1"
 )
 
 
@@ -81,6 +87,52 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(result.returncode == 0, succeeds, output)
         return output
 
+    def test_disk_and_ipv4_pricing_before_launch(self):
+        playbook = self.root / "estimate.yml"
+        playbook.write_text(
+            "- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n"
+            f"    - ansible.builtin.import_tasks: {ANSIBLE}/tasks/read-config.yml\n"
+            f"    - ansible.builtin.import_tasks: {ANSIBLE}/tasks/estimate-session-cost.yml\n"
+            "      vars:\n"
+            "        cost_inputs:\n"
+            "          market: spot\n          instance_type: t3.micro\n          hours: 3\n"
+            "          availability_zone: us-east-2a\n          spot_hourly_price_usd: '0.0053'\n"
+            "          hourly_price_usd: '0.0534'\n          root_volume_size_gib: '{{ bench_root_volume_size_gib }}'\n"
+            "          deadline_unix: 1893456000\n"
+            "    - ansible.builtin.debug:\n"
+            "        msg: ['{{ bench_cost_summary }}', '{{ bench_alert_cost_summary }}']\n"
+        )
+        self.expected_arguments.update({
+            "get-products AmazonEC2": ["us-east-1", "us-east-2", "volumeApiName", "gp3"],
+            "get-products AmazonVPC": ["us-east-1", "us-east-2", "VPCPublicIPv4Address"],
+        })
+        self.responses.update({
+            "get-products AmazonEC2": price_list(("USE2-EBS:VolumeUsage.gp3", "GB-Mo", "0.08")),
+            "get-products AmazonVPC": price_list(("USE2-PublicIPv4:InUseAddress", "Hrs", "0.005")),
+        })
+        variables = {"bench_region": "us-east-2", "bench_infra_dir": str(self.root), "cost_interruption": "<5%"}
+        config = self.root / "config.json"
+        config.write_text('{"root_volume_size_gib": 20}')
+        output = self.run_playbook(playbook, succeeds=True, **variables)
+        self.assertEqual(output.count("20 GiB gp3 disk ~$"), 2)
+        self.assertRegex(output, r"Estimated\s+\$0\.0159\s+\$0\.0215\s+\$0\.0374")
+        self.assertIn("Spot price when scheduled in us-east-2a: $0.0053/h", output)
+        self.assertIn("surplus credits", output)
+        self.assertNotIn("unavailable", output)
+
+        config.write_text('{"root_volume_size_gib": 32}')
+        output = self.run_playbook(playbook, succeeds=True, **variables)
+        self.assertEqual(output.count("32 GiB gp3 disk ~$"), 2)
+        self.assertRegex(output, r"Estimated\s+\$0\.0159\s+\$0\.0253\s+\$0\.0412")
+        self.assertIn("Estimated $0.0412 (instance $0.0159, disk + public IPv4 $0.0253)", output)
+
+        self.responses["get-products AmazonEC2"] = {"error": "AccessDenied"}
+        output = self.run_playbook(playbook, succeeds=True, **variables)
+        self.assertRegex(output, r"Estimated\s+\$0\.0159\s+unavailable\s+unavailable")
+        self.assertIn("32 GiB gp3 disk unavailable · Public IPv4 $0.0050/h", output)
+        self.assertIn("Could not read the gp3 price in us-east-2.", output)
+        self.assertIn("AccessDenied", output)
+
     def test_status_without_local_state_suggests_how_to_start(self):
         output = self.run_playbook("playbooks/status.yml", succeeds=True)
         self.assertIn("No session recorded in this checkout", output)
@@ -94,7 +146,8 @@ class PreflightTests(unittest.TestCase):
             "deadline_unix": 1893459600, "deadline_calendar": "2030-01-01 01:00:00 UTC",
         }
         self.responses["get-schedule"] = {"error": "ResourceNotFoundException"}
-        for state in ("running", "pending", "terminated"):
+        self.responses["get-products AmazonVPC"] = price_list(("USE2-PublicIPv4:InUseAddress", "Hrs", "0.005"))
+        for state in ("running", "pending", "stopped", "terminated"):
             with self.subTest(state=state):
                 self.responses["describe-instances"] = [state, None, None]
                 output = self.run_playbook(
@@ -102,8 +155,15 @@ class PreflightTests(unittest.TestCase):
                     bench_session_outputs=session, bench_session_dir=str(self.root), bench_seconds_left=3723,
                 )
                 self.assertLess(output.index("── SESSION DETAILS"), output.index("Session name:"))
-                self.assertIn("── TOTAL SESSION COST · 2 h · instance only ────────────────", output)
-                self.assertIn("$0.1068", output)
+                self.assertIn("── CURRENT HOURLY COST", output)
+                if state in ("running", "pending"):
+                    self.assertIn("── SCHEDULED SESSION COST · 2 h ──", output)
+                    self.assertRegex(output, r"Estimated\s+\$0\.1068\s+unavailable\s+unavailable")
+                    self.assertIn("Public IPv4 $0.0050/h", output)
+                else:
+                    self.assertNotIn("SESSION COST", output)
+                    self.assertNotIn("$0.1068", output)
+                    self.assertIn("gp3 disk only · unavailable" if state == "stopped" else "Terminated · $0.0000/h", output)
                 self.assertIn("(01:00:00 UTC)", output)
                 if state == "running":
                     self.assertRegex(output, r"── \d{4}-\d\d-\d\d \d\d:\d\d:\d\d \S+ \(\d\d:\d\d:\d\d UTC\) ──")
@@ -139,7 +199,7 @@ class PreflightTests(unittest.TestCase):
                     bench_session_outputs=session, bench_session_dir=str(self.root),
                 )
                 self.assertIn("AWS Graviton4 · arm64 · 96 vCPUs · 192 GiB RAM · PMU: full", output)
-                self.assertLess(output.index("AWS Graviton4"), output.index("── TOTAL SESSION COST"))
+                self.assertLess(output.index("AWS Graviton4"), output.index("── SCHEDULED SESSION COST"))
 
     def test_pending_spot_session_shows_an_estimate_without_a_billing_notice(self):
         self.responses.update({"describe-instances": ["pending", None, None], "describe-spot-price-history": "0.0053"})
@@ -150,11 +210,15 @@ class PreflightTests(unittest.TestCase):
                 "account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2c",
                 "instance_id": "i-bench", "instance_type": "c9gd.medium", "public_ip": "192.0.2.1",
                 "hours": 2, "market": "spot", "hourly_price_usd": "0.0534",
+                "additional_prices": {"disk_hourly_usd": "0.002150537634408602150537634409", "ipv4_hourly_usd": "0.005"},
                 "deadline_unix": 1893459600, "deadline_calendar": "2030-01-01 01:00:00 UTC",
             },
             cost_interruption="unavailable", bench_seconds_left=3600,
         )
-        self.assertIn("$0.0106   at $0.0053/h", output)
+        self.assertRegex(output, r"Estimated\s+\$0\.0106\s+\$0\.0143\s+\$0\.0249")
+        self.assertRegex(output, r"Maximum\s+\$0\.1068\s+\$0\.0144\s+\$0\.1212")
+        self.assertIn("Estimated $0.0125/h · Maximum $0.0606/h (once running)", output)
+        self.assertRegex(output, r"Spot\s+\$0\.0053/h\s+us-east-2c")
         self.assertNotIn("being billed", output)
 
     def test_down_checks_aws_before_reporting_cleanup(self):
@@ -295,7 +359,7 @@ class PreflightTests(unittest.TestCase):
         selected.update(bench_preflight_only=False, terminate_retries=1, terminate_delay=0)
         self.responses["terminate-instances"] = {}
         arguments = ["--instance-ids", "i-test", "--region", "us-east-2", "--profile", "mahdibm-materials"]
-        self.expected_arguments["terminate-instances"] = arguments
+        self.expected_arguments["terminate-instances"] = ["--skip-os-shutdown", *arguments]
         self.expected_arguments["termination"] = [*arguments, "Reservations[].Instances[].[InstanceId,State.Name]", "--output", "json"]
         self.responses["termination"] = {"first": [["i-test", "shutting-down"]], "then": [["i-test", "terminated"]]}
         output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
@@ -436,6 +500,7 @@ case "$1 $2" in
     'workspace list') echo "* $TF_WORKSPACE" ;;
     'plan '*)
         echo plan >> launch-calls
+        [[ "$TF_CLI_ARGS_plan" == "-parallelism=2 -replace=time_offset.deadline" ]] || exit 1
         if [[ -n "$TEST_LAUNCH_PLAN_ERROR" ]]; then
             printf 'Unrelated Terraform stdout\\n%s\\n' "$TEST_LAUNCH_CAPACITY_ERROR"
             printf '%s\\n' "$TEST_LAUNCH_PLAN_ERROR" >&2
@@ -477,6 +542,7 @@ esac
         variables.setdefault("up_other_offers", [{"zone": "us-east-2c", "price": "0.05"}])
         with patch.dict(
             os.environ, BENCH_MAKE_TARGET="up", BENCH_MAKE_ARGS=json.dumps(arguments.split()),
+            TF_CLI_ARGS_plan="-parallelism=2",
             BENCH_MAKE_OVERRIDES="", ARGS="", TEST_LAUNCH_PLAN_ERROR=plan_error, TEST_LAUNCH_APPLY_ERROR=apply_error,
             TEST_LAUNCH_LATER_ERROR=apply_error if later_error is None else later_error,
             TEST_LAUNCH_CAPACITY_ERROR=CAPACITY_ERROR,
@@ -484,7 +550,7 @@ esac
             output = self.run_playbook(
                 playbook, succeeds=succeeds, session="ci", bench_session_dir=str(directory),
                 up_instance_type="c9gd.medium", up_market=market, up_hourly_price_usd="0.25",
-                up_capacity_delay=0, up_capacity_retries=2, **variables,
+                up_capacity_delay=0, **variables,
             )
         return output, calls.read_text().splitlines()
 
@@ -493,10 +559,11 @@ esac
         for leftovers in ([], [["vol-left", "available", []]]):
             with self.subTest(leftovers=leftovers):
                 output, calls = self.run_launch(leftovers=leftovers)
-                self.assertEqual(calls.count("apply"), 3, output)
-                for attempt in (2, 3):
+                self.assertEqual(calls.count("apply"), 8, output)
+                for attempt in range(2, 9):
                     self.assertIn(
-                        f"InsufficientInstanceCapacity · EC2 has no capacity for c9gd.medium in us-east-2a · next attempt {attempt}/3 in 0s",
+                        "InsufficientInstanceCapacity · EC2 has no capacity for c9gd.medium in us-east-2a · "
+                        f"next launch attempt {attempt} in 0s (4 min limit)",
                         output,
                     )
                 self.assertNotIn("192.0.2.1", output)
@@ -504,7 +571,8 @@ esac
                 self.assertNotIn("Waiting for EC2 to confirm termination", output)
                 cleanup = output.index("Using the AWS profile")
                 self.assertLess(output.index("Server.InsufficientInstanceCapacity: test <IP>"), cleanup)
-                self.assertLess(output.index("Capacity retry limit reached."), cleanup)
+                self.assertLess(output.index("Reached the limit of 8 launch attempts."), cleanup)
+                self.assertLess(output.index("Terraform allows up to 3 attempts per EC2 request."), cleanup)
                 self.assertEqual((self.root / "session").exists(), bool(leftovers))
                 if leftovers:
                     self.assertIn("Could not verify cleanup", output)
@@ -529,10 +597,21 @@ esac
     def test_launch_can_recover_on_the_next_attempt(self):
         output, calls = self.run_launch(later_error="", succeeds=True)
         self.assertEqual(calls.count("apply"), 2, output)
-        self.assertIn("next attempt 2/3 in 0s", output)
+        self.assertIn("next launch attempt 2 in 0s (4 min limit)", output)
         self.assertIn("You're now being billed for it.", output)
         self.assertNotIn("Cleaning up the failed launch", output)
         self.assertTrue((self.root / "session").exists())
+
+    def test_launch_reports_when_the_deadline_stops_capacity_retries(self):
+        output, calls = self.run_launch(
+            up_capacity_deadline="{{ 0 if up_launch.attempts >= 5 else now().timestamp() + 240 }}",
+        )
+        self.assertEqual(calls.count("apply"), 5, output)
+        self.assertIn("next launch attempt 5 in 0s (4 min limit)", output)
+        self.assertNotIn("next launch attempt 6", output)
+        self.assertIn("Launch attempt 5 failed. No time to retry within the 4 min limit.", output)
+        self.assertNotIn("Reached the limit of 8 launch attempts.", output)
+        self.assertLess(output.index("Terraform allows up to 3 attempts per EC2 request."), output.index("exceeded maximum number of attempts, 3"))
 
     def test_launch_does_not_retry_other_errors_or_after_the_capacity_deadline(self):
         for error, variables in (
@@ -543,7 +622,7 @@ esac
                 output, calls = self.run_launch(**variables)
                 self.assertEqual(calls.count("apply"), 1, output)
                 self.assertIn(error, output)
-                self.assertNotIn("next attempt", output)
+                self.assertNotIn("next launch attempt", output)
                 self.assertIn("Verified that no session resources remain", output)
 
     def test_launch_plan_failure_reports_stderr_without_retrying(self):
@@ -563,16 +642,16 @@ esac
         self.assertEqual(calls.count("apply"), 1, output)
         self.assertIn("Server.InsufficientInstanceCapacity", output)
         self.assertIn(error, output)
-        self.assertNotIn("Capacity retry limit reached", output)
+        self.assertNotIn("Terraform allows up to 3 attempts per EC2 request.", output)
         self.assertNotIn("Try us-east-2c", output)
         self.assertNotIn("make up ARGS=", output)
 
     def test_launch_stops_when_a_retry_fails_with_a_different_error(self):
         output, calls = self.run_launch(later_error="Error: UnauthorizedOperation")
         self.assertEqual(calls.count("apply"), 2, output)
-        self.assertIn("next attempt 2/3", output)
+        self.assertIn("next launch attempt 2 in 0s (4 min limit)", output)
         self.assertIn("Error: UnauthorizedOperation", output)
-        self.assertNotIn("Capacity retry limit reached", output)
+        self.assertNotIn("Terraform allows up to 3 attempts per EC2 request.", output)
         self.assertNotIn("make up ARGS=", output)
 
     def test_quota_suggestions_start_at_96_then_192_then_double(self):
@@ -719,3 +798,40 @@ esac
         self.assertIn("Cost tag check failed.", output)
         self.assertIn("retry `make prepare-for-bootstrap`", output)
         self.assertNotIn("Waiting for AWS.", output)
+
+    def test_config_is_required_before_aws_for_machine_lists_and_new_sessions(self):
+        config = self.root / "config.json"
+        login_error = {"error": "ExpiredToken"}
+        self.responses["get-caller-identity"] = {"first": login_error, "then": login_error}
+        login_call = self.root / "get-caller-identity.called"
+        keys_error = "exactly one key, root_volume_size_gib"
+        size_error = "a whole number from 8 to 65536"
+        for content, message in (
+            (None, "as JSON"),
+            ("{", "as JSON"),
+            ("[]", keys_error),
+            ("{}", keys_error),
+            ('{"root_volume_size_gib": 20, "extra": 0}', keys_error),
+            ('{"root_volume_size_gib": true}', size_error),
+            ('{"root_volume_size_gib": "20"}', size_error),
+            ('{"root_volume_size_gib": 20.5}', size_error),
+            ('{"root_volume_size_gib": 7}', size_error),
+            ('{"root_volume_size_gib": 65537}', size_error),
+        ):
+            with self.subTest(content=content):
+                if content is not None:
+                    config.write_text(content)
+                output = self.run_playbook("playbooks/machines.yml", succeeds=False, bench_config_file=str(config))
+                self.assertIn(str(config), output)
+                self.assertIn(message, output)
+                self.assertFalse(login_call.exists(), output)
+
+        config.unlink()
+        variables = {"session": "ci", "bench_config_file": str(config)}
+        output = self.run_playbook("playbooks/up.yml", succeeds=False, bench_options={"type": "c8g.xlarge"}, **variables)
+        self.assertIn(f"Could not read {config} as JSON.", output)
+        self.assertFalse(login_call.exists(), output)
+
+        output = self.run_playbook("playbooks/up.yml", succeeds=False, bench_options={}, bench_session_exists=True, **variables)
+        self.assertIn("No active AWS login", output)
+        self.assertTrue(login_call.exists(), output)

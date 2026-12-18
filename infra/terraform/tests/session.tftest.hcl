@@ -1,5 +1,4 @@
 mock_provider "aws" {
-  override_during = plan
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }
   }
@@ -19,6 +18,7 @@ mock_provider "aws" {
     defaults = { insecure_value = "ami-1234567890abcdef0" }
   }
   mock_resource "aws_instance" {
+    override_during = plan
     defaults = {
       id                                   = "i-00000000000000000"
       instance_initiated_shutdown_behavior = "provider-default"
@@ -30,6 +30,8 @@ mock_provider "time" {
   override_during = plan
   mock_resource "time_offset" {
     defaults = {
+      id           = "2030-01-01T00:00:00Z"
+      unix         = 1893459600
       rfc3339      = "2030-01-01T01:00:00Z"
       base_rfc3339 = "2030-01-01T00:00:00Z"
     }
@@ -51,7 +53,23 @@ variables {
 }
 run "spot" {
   command = plan
-  variables { market = "spot" }
+  variables {
+    market = "spot"
+    additional_prices = {
+      disk_hourly_usd = "0.002150537634408602150537634409"
+      ipv4_hourly_usd = "0.005"
+    }
+  }
+  assert {
+    condition = (
+      aws_instance.bench.root_block_device[0].volume_size == 20 &&
+      output.root_volume_size_gib == 20 &&
+      output.additional_prices.disk_hourly_usd == "0.002150537634408602150537634409" &&
+      output.additional_prices.gp3_monthly_usd_per_gib == null &&
+      output.additional_prices.ipv4_hourly_usd == "0.005"
+    )
+    error_message = "Sessions without an explicit disk size must use 20 GiB and retain the hourly prices."
+  }
   assert {
     condition     = strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "Spot Instance ${aws_instance.bench.id}")
     error_message = "The deadline warning must identify the Spot Instance."
@@ -134,7 +152,26 @@ run "spot" {
 }
 run "on_demand" {
   command = plan
-  variables { market = "on-demand" }
+  variables {
+    market               = "on-demand"
+    root_volume_size_gib = 32
+    additional_prices = {
+      gp3_monthly_usd_per_gib = "0.08"
+      ipv4_hourly_usd         = "0.005"
+    }
+  }
+  assert {
+    condition     = aws_instance.bench.root_block_device[0].volume_size == 32 && output.root_volume_size_gib == 32
+    error_message = "The root disk must use the size saved for the session."
+  }
+  assert {
+    condition = (
+      output.additional_prices.disk_hourly_usd == null &&
+      output.additional_prices.gp3_monthly_usd_per_gib == "0.08" &&
+      output.additional_prices.ipv4_hourly_usd == "0.005"
+    )
+    error_message = "New sessions must retain the monthly gp3 rate and hourly IPv4 price."
+  }
   assert {
     condition     = strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, "On-Demand Instance ${aws_instance.bench.id}")
     error_message = "The deadline warning must identify the On-Demand Instance."
@@ -146,5 +183,75 @@ run "on_demand" {
   assert {
     condition     = length(aws_cloudwatch_event_rule.spot_interruptions) == 0
     error_message = "On-Demand Instances should have no Spot Instance interruption rule."
+  }
+}
+run "partial_additional_prices" {
+  command = plan
+  variables {
+    market = "on-demand"
+    additional_prices = {
+      gp3_monthly_usd_per_gib = "0.08"
+    }
+  }
+  assert {
+    condition = (
+      output.additional_prices.disk_hourly_usd == null &&
+      output.additional_prices.gp3_monthly_usd_per_gib == "0.08" &&
+      output.additional_prices.ipv4_hourly_usd == null
+    )
+    error_message = "The gp3 rate must be retained when the IPv4 price is missing."
+  }
+}
+run "root_disk_too_small" {
+  command = plan
+  variables {
+    market               = "on-demand"
+    root_volume_size_gib = 7
+  }
+  expect_failures = [var.root_volume_size_gib]
+}
+run "root_disk_too_large" {
+  command = plan
+  variables {
+    market               = "on-demand"
+    root_volume_size_gib = 65537
+  }
+  expect_failures = [var.root_volume_size_gib]
+}
+run "root_disk_fractional" {
+  command = plan
+  variables {
+    market               = "on-demand"
+    root_volume_size_gib = 20.5
+  }
+  expect_failures = [var.root_volume_size_gib]
+}
+run "launch_legacy_disk" {
+  command   = apply
+  state_key = "legacy_disk"
+  override_resource {
+    target          = aws_instance.bench
+    override_during = apply
+  }
+  variables {
+    market               = "on-demand"
+    root_volume_size_gib = 30
+  }
+  assert {
+    condition     = output.root_volume_size_gib == 30 && output.additional_prices == null
+    error_message = "The legacy session must have a 30 GiB root disk and no recorded additional prices."
+  }
+}
+run "extend_legacy_disk" {
+  command   = plan
+  state_key = "legacy_disk"
+  variables {
+    market    = "on-demand"
+    hours     = 2
+    ssh_cidrs = ["192.0.2.2/32"]
+  }
+  assert {
+    condition     = aws_instance.bench.root_block_device[0].volume_size == 30 && output.root_volume_size_gib == 30
+    error_message = "Extending a session or updating SSH access must preserve its existing root volume size."
   }
 }
