@@ -5,8 +5,9 @@ data "aws_region" "current" {}
 module "constants" {
   source = "./modules/constants"
 
-  account_id = data.aws_caller_identity.current.account_id
-  region     = data.aws_region.current.region
+  account_id   = data.aws_caller_identity.current.account_id
+  region       = data.aws_region.current.region
+  session_name = terraform.workspace
 }
 
 data "aws_ec2_instance_type" "selected" {
@@ -70,6 +71,12 @@ data "aws_ssm_parameter" "ubuntu_ami" {
 }
 
 locals {
+  legacy_session = terraform.workspace == "default"
+
+  session_status = "make status ARGS='--name ${terraform.workspace}'"
+  session_down   = "make down ARGS='--name ${terraform.workspace}'"
+  session_extend = "make extend ARGS='--name ${terraform.workspace} --additional-hours 1'"
+
   supported_architectures = data.aws_ec2_instance_type.selected.supported_architectures
 
   ami_architecture = contains(local.supported_architectures, "arm64") ? "arm64" : "amd64"

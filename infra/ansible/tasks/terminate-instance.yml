@@ -1,0 +1,24 @@
+---
+- name: terminate-instance | Keep the AWS deadline in place until EC2 confirms termination
+  when: bench_live_resources.instances | length > 0
+  vars:
+    terminate_arguments: >-
+      {{ ['--instance-ids'] + bench_live_resources.instances + ['--region', bench_region, '--profile', bench_aws_profile] }}
+  block:
+    - name: terminate-instance | Request termination of the session's instance
+      ansible.builtin.command:
+        argv: "{{ ['aws', 'ec2', 'terminate-instances'] + terminate_arguments }}"
+      changed_when: true
+
+    - name: terminate-instance | Wait for EC2 to confirm termination
+      ansible.builtin.command:
+        argv: "{{ ['aws', 'ec2', 'wait', 'instance-terminated'] + terminate_arguments }}"
+      changed_when: false
+      vars:
+        ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Waiting' | bench_color('progress') }} for EC2 to confirm termination…"
+  rescue:
+    - name: terminate-instance | Report the unconfirmed termination
+      ansible.builtin.fail:
+        msg: >-
+          EC2 termination is unconfirmed. Cleanup stopped before removing the schedules.
+          Check `{{ 'status' | bench_command }}` and retry `{{ 'down' | bench_command }}`.

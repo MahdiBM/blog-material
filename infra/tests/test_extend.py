@@ -1,0 +1,127 @@
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from infra.tests.test_preflight import ANSIBLE, AWS
+
+
+TERRAFORM = """#!/usr/bin/env python3
+import os
+import sys
+
+arguments = [argument for argument in sys.argv[1:] if not argument.startswith("-chdir=")]
+if arguments == ["state", "list"]:
+    print("aws_instance.bench")
+elif arguments == ["output", "-no-color", "-json"]:
+    print(os.environ["TEST_TERRAFORM_OUTPUTS"])
+else:
+    sys.exit("Unexpected Terraform call: " + " ".join(arguments))
+"""
+
+
+class ExtendTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for name, script in (("aws", AWS), ("terraform", TERRAFORM), ("ssh", "#!/usr/bin/env bash\nexit 255\n")):
+            executable = self.root / name
+            executable.write_text(script)
+            executable.chmod(0o700)
+        self.inventory = self.root / "benchmark.yml"
+        self.inventory.write_text("benchmark:\n  hosts:\n    bench:\n")
+        (self.root / "terraform.tfstate").touch()
+        self.saved = self.root / "terraform.tfvars.json"
+        self.marker = self.root / "extend.tfvars.json"
+
+    def run_extend(self, *, saved_hours, aws_hours, succeed, marker_hours=None, schedule_matches=True):
+        self.saved.write_text(json.dumps({"hours": saved_hours, "ssh_cidrs": ["192.0.2.1/32"]}))
+        if marker_hours is not None:
+            self.marker.write_text(json.dumps({"hours": marker_hours, "ssh_cidrs": ["192.0.2.2/32"]}))
+        deadline = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=2)
+        schedule_deadline = deadline if schedule_matches else deadline - timedelta(hours=1)
+        outputs = {
+            "account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2a",
+            "instance_id": "i-bench", "instance_type": "c9gd.medium", "public_ip": "192.0.2.3",
+            "hours": aws_hours, "market": "on-demand", "hourly_price_usd": "0.05",
+            "deadline_unix": int(deadline.timestamp()), "deadline_calendar": deadline.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        responses = {
+            "get-caller-identity": {"Account": "123456789012"},
+            "get": "us-east-2",
+            "list-sessions": [],
+            "describe-instances": ["running", None, None],
+            "get-schedule": {
+                "State": "ENABLED", "FlexibleTimeWindow": {"Mode": "OFF"},
+                "ScheduleExpression": f"at({schedule_deadline:%Y-%m-%dT%H:%M:%S})",
+                "Target": {
+                    "Arn": "arn:aws:scheduler:::aws-sdk:ec2:terminateInstances",
+                    "RoleArn": "arn:aws:iam::123456789012:role/mahdibm-materials-scheduler",
+                    "Input": json.dumps({"InstanceIds": ["i-bench"]}),
+                },
+            },
+        }
+        variables = {
+            "bench_options": {"additional_hours": 1},
+            "bench_terraform_dir": str(self.root),
+            "bench_session_dir": str(self.root),
+            "ansible_ssh_executable": str(self.root / "ssh"),
+        }
+        result = subprocess.run(
+            [
+                "ansible-playbook", "-i", "inventory/benchmark.yml", "-i", str(self.inventory),
+                "playbooks/extend.yml", "-e", json.dumps(variables),
+            ],
+            cwd=ANSIBLE, text=True, capture_output=True,
+            env={
+                **os.environ,
+                "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg"),
+                "ANSIBLE_NOCOLOR": "1",
+                "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
+                "BENCH_SESSION_NAME": "default",
+                "TF_WORKSPACE": "default",
+                "TEST_RESPONSES": json.dumps(responses),
+                "TEST_AWS_ARGUMENTS": "{}",
+                "TEST_TERRAFORM_OUTPUTS": json.dumps({key: {"value": value} for key, value in outputs.items()}),
+            },
+        )
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode == 0, succeed, output)
+        return output
+
+    def test_retry_after_recording_finishes_without_adding_hours(self):
+        (self.root / "hardware.json").write_text(json.dumps({
+            "type": "c9gd.medium", "architectures": ["arm64"], "metal": False, "vcpus": 1,
+            "memory": 2048, "processor": "AWS Graviton5",
+        }))
+        curl = self.root / "curl"
+        curl.write_text("#!/usr/bin/env bash\nexit 1\n")
+        curl.chmod(0o700)
+        output = self.run_extend(saved_hours=3, aws_hours=3, marker_hours=3, succeed=True)
+        self.assertIn("Session already extended. No more time added.", output)
+        self.assertIn("c9gd.medium · AWS Graviton5 · arm64 · 1 vCPU · 2 GiB RAM · PMU:", output)
+        self.assertIn("TOTAL SESSION COST · 3 h", output)
+        self.assertNotIn("Added 1 h", output)
+        self.assertEqual(json.loads(self.saved.read_text()), {"hours": 3, "ssh_cidrs": ["192.0.2.1/32"]})
+        self.assertFalse(self.marker.exists())
+
+    def test_recorded_retry_preserves_the_marker_if_aws_has_a_different_deadline(self):
+        output = self.run_extend(saved_hours=3, aws_hours=3, marker_hours=3, succeed=False, schedule_matches=False)
+        self.assertIn("AWS termination is unconfirmed", output)
+        self.assertTrue(self.marker.exists())
+
+    def test_new_and_earlier_interrupted_extensions_still_prepare_the_target(self):
+        for aws_hours, marker_hours, message in (
+            (2, None, "Extending by 1 h"),
+            (2, 3, "Extending by 1 h"),
+            (3, 3, "Finishing the extension"),
+        ):
+            with self.subTest(aws_hours=aws_hours, marker_hours=marker_hours):
+                output = self.run_extend(saved_hours=2, aws_hours=aws_hours, marker_hours=marker_hours, succeed=False)
+                self.assertIn(message, output)
+                self.assertIn("TOTAL SESSION COST · 3 h", output)
+                self.assertIn("Could not reach the instance", output)

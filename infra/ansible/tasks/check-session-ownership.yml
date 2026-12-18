@@ -1,0 +1,62 @@
+---
+- name: check-session-ownership | Read the selected workspace state
+  ansible.builtin.command:
+    argv:
+      - terraform
+      - "-chdir={{ bench_terraform_dir }}"
+      - state
+      - pull
+  register: ownership_state
+  changed_when: false
+  no_log: true
+  when: bench_session_exists
+
+- name: check-session-ownership | Identify resources in the selected workspace
+  ansible.builtin.set_fact:
+    bench_owned: >-
+      {{ (ownership_state.stdout | bench_state_resources if bench_session_exists else {})
+         | bench_scope_checks(bench_project, bench_schedule_group_name, bench_session_name, bench_account_id, bench_region) }}
+
+- name: check-session-ownership | Check for untracked resources for this session
+  ansible.builtin.import_tasks: list-leftovers.yml
+  vars:
+    leftovers_instance_states: "{{ bench_instance_states }}"
+    leftovers_retries: 0
+
+- name: check-session-ownership | Require the resources to belong to the selected workspace
+  ansible.builtin.assert:
+    that:
+      - bench_remaining_instances | map('first') | difference(bench_owned.instances) | length == 0
+      - bench_remaining_volumes | map('first') | difference(bench_owned.volumes) | length == 0
+      - bench_remaining_schedules | map('first') | difference(bench_owned.schedules) | length == 0
+      - bench_remaining_groups | map('first') | difference(bench_owned.groups) | length == 0
+      - bench_remaining_tagged | map('first') | difference(bench_owned.tagged) | length == 0
+    fail_msg: |-
+      AWS resources for this session are missing from the local workspace in {{ bench_region }}.
+      {{ bench_leftover_summary }}
+      Run `{{ 'down' | bench_command }}` in the checkout that owns those resources.
+    quiet: true
+
+- name: check-session-ownership | Read the resources Terraform has recorded
+  ansible.builtin.command:
+    argv: "{{ ['aws'] + item.argv + ['--profile', bench_aws_profile, '--region', bench_region, '--output', 'json'] }}"
+  loop: "{{ bench_owned.checks }}"
+  loop_control:
+    label: "{{ item.id }}"
+  register: ownership_live
+  changed_when: false
+  failed_when: >-
+    ownership_live.rc != 0 and ownership_live.stderr is not search('\(ResourceNotFound(Exception)?\)')
+
+- name: check-session-ownership | Match the recorded IDs and tags against AWS
+  ansible.builtin.set_fact:
+    bench_live_resources: >-
+      {{ ownership_live.results
+         | bench_live_ownership(bench_tag_key, bench_project, bench_session_tag_key, bench_session_name) }}
+
+- name: check-session-ownership | Require the recorded IDs to have the selected ownership
+  ansible.builtin.assert:
+    that:
+      - bench_live_resources.mismatches | length == 0
+    fail_msg: "AWS ownership does not match this session for {{ bench_live_resources.mismatches | join(', ') }}. Check those resources before retrying."
+    quiet: true

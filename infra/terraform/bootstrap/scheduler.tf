@@ -18,9 +18,9 @@ data "aws_iam_policy_document" "scheduler_assume" {
     }
 
     condition {
-      test     = "ArnEquals"
+      test     = "ArnLike"
       variable = "aws:SourceArn"
-      values   = [aws_scheduler_schedule_group.bench.arn]
+      values   = [aws_scheduler_schedule_group.bench.arn, module.constants.named_schedule_group_source_arn]
     }
   }
 }
@@ -40,6 +40,12 @@ data "aws_iam_policy_document" "scheduler" {
       test     = "StringEquals"
       variable = "aws:ResourceTag/${module.constants.project_tag_key}"
       values   = [module.constants.project]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/${module.constants.cost_allocation_tag_key}"
+      values   = [module.constants.cost_allocation_tag_values.session]
     }
   }
 

@@ -1,0 +1,75 @@
+---
+- name: install-toolchains | Create the directory for swiftly's post-install scripts
+  ansible.builtin.file:
+    path: "{{ install_swift__post_install_dir }}"
+    state: directory
+    mode: "u=rwx,g=,o="
+  become: true
+  become_user: "{{ install_swift__user }}"
+
+- name: install-toolchains | Install the requested Swift toolchains
+  ansible.builtin.command: >-
+    {{ install_swift__swiftly_bin_dir }}/swiftly install {{ __item }}
+    --post-install-file {{ install_swift__post_install_dir }}/{{ __item }}.sh
+  environment: "{{ install_swift__env | combine({'TMPDIR': install_swift__tmpdir}) }}"
+  loop: "{{ install_swift__install_targets }}"
+  loop_control:
+    loop_var: __item
+  register: install_swift__install
+  vars:
+    ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Installing' | bench_color('progress') }} the Swift toolchains…"
+  changed_when: install_swift__install.stdout is search('installed successfully')
+  become: true
+  become_user: "{{ install_swift__user }}"
+
+- name: install-toolchains | Find swiftly's post-install scripts
+  ansible.builtin.find:
+    paths: "{{ install_swift__post_install_dir }}"
+    patterns: "*.sh"
+  register: install_swift__post_install_files
+  become: true
+  become_user: "{{ install_swift__user }}"
+
+- name: install-toolchains | Read swiftly's post-install scripts
+  ansible.builtin.slurp:
+    src: "{{ __file.path }}"
+  loop: "{{ install_swift__post_install_files.files }}"
+  loop_control:
+    loop_var: __file
+    label: "{{ __file.path }}"
+  register: install_swift__post_install_scripts
+  become: true
+  become_user: "{{ install_swift__user }}"
+
+- name: install-toolchains | Require only package installs in swiftly's post-install scripts
+  ansible.builtin.assert:
+    that:
+      - __script.content | b64decode | trim is match('^apt-get -y install( [a-z0-9][a-z0-9.+-]*)+$')
+    fail_msg: |-
+      Swift setup stopped because the post-install script doesn't match the expected package install.
+      Review {{ __script.source }} on the instance before retrying `{{ 'up' | bench_command }}`.
+      {{ __script.content | b64decode }}
+    quiet: true
+  loop: "{{ install_swift__post_install_scripts.results }}"
+  loop_control:
+    loop_var: __script
+    label: "{{ __script.source }}"
+
+- name: install-toolchains | Install the toolchains' system dependencies
+  ansible.builtin.apt:
+    name: >-
+      {{ install_swift__post_install_scripts.results
+         | map(attribute='content') | map('b64decode') | map('trim')
+         | map('regex_replace', '^apt-get -y install ', '') | map('split', ' ')
+         | flatten | unique | list }}
+    state: present
+  when: install_swift__post_install_scripts.results | length > 0
+  become: true
+  become_user: root
+
+- name: install-toolchains | Remove swiftly's post-install scripts
+  ansible.builtin.file:
+    path: "{{ install_swift__post_install_dir }}"
+    state: absent
+  become: true
+  become_user: "{{ install_swift__user }}"

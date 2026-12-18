@@ -7,7 +7,7 @@
   vars:
     extend_hours: "{{ bench_options.additional_hours | default('') | string }}"
     extend_usage: |-
-      usage: `make extend ARGS='--additional-hours <hours>'`, got --additional-hours='{{ extend_hours }}'
+      usage: `make extend ARGS='--name <name> --additional-hours <hours>'`, got --additional-hours='{{ extend_hours }}'
       Add a positive whole number of hours. At most {{ bench_max_hours }} h can remain after the extension.
 
   tasks:
@@ -25,7 +25,7 @@
       ansible.builtin.assert:
         that:
           - bench_session_exists
-        fail_msg: "No session recorded in this checkout. You can start one with `make up ARGS='--type <instance-type>'`."
+        fail_msg: "No state recorded for `{{ bench_session_name }}`. Check `make status` before retrying."
         quiet: true
 
     - name: Check the AWS login
@@ -38,7 +38,7 @@
       ansible.builtin.assert:
         that:
           - bench_instance_state == 'running'
-        fail_msg: "The instance {{ bench_session_outputs.instance_id }} is {{ bench_instance_description }}. Run `make down`."
+        fail_msg: "The instance {{ bench_session_outputs.instance_id }} is {{ bench_instance_description }}. Run `{{ 'down' | bench_command }}`."
         quiet: true
 
     - name: Check how long the AWS login lasts
@@ -50,14 +50,14 @@
           - groups['benchmark'] | length == 1
         fail_msg: |-
           The Terraform state has no ansible_host in the group 'benchmark', so the instance's own deadline can't be moved.
-          Run `make down` to clean up.
+          Run `{{ 'down' | bench_command }}` to clean up.
         quiet: true
 
     - name: Require the saved session lifetime
       ansible.builtin.assert:
         that:
           - bench_saved_vars.hours is defined
-        fail_msg: "Missing session variables in '{{ bench_tfvars_file }}'. Run `make down`."
+        fail_msg: "Missing session variables in '{{ bench_tfvars_file }}'. Run `{{ 'down' | bench_command }}`."
         quiet: true
 
     - name: Finish an interrupted extension before adding more hours
@@ -67,9 +67,26 @@
         fail_msg: "{{ bench_pending_extension }}"
         quiet: true
 
+    - name: Check for extended Terraform variables
+      ansible.builtin.stat:
+        path: "{{ bench_extend_tfvars_file }}"
+      register: extend_marker
+      vars:
+        ansible_callback_diy_runner_on_ok_msg: ""
+
+    - name: Check whether the extension was already recorded
+      ansible.builtin.set_fact:
+        extend_finalizing: >-
+          {{ extend_marker.stat.exists and bench_pending_hours == 0
+             and (extend_pending_vars.hours | int) == (bench_saved_vars.hours | int) }}
+      no_log: true
+      vars:
+        extend_pending_vars: "{{ lookup('ansible.builtin.file', bench_extend_tfvars_file) | from_json }}"
+        ansible_callback_diy_runner_on_ok_msg: ""
+
     - name: Compute the new lifetime
       ansible.builtin.set_fact:
-        extend_total_hours: "{{ (bench_saved_vars.hours | int) + (extend_hours | int) }}"
+        extend_total_hours: "{{ (bench_saved_vars.hours | int) + (0 if extend_finalizing else extend_hours | int) }}"
 
     - name: Compute the new deadline
       ansible.builtin.set_fact:
@@ -94,7 +111,7 @@
       ansible.builtin.assert:
         that:
           - bench_seconds_left | int > 0
-        fail_msg: "The deadline {{ bench_deadline_display }} has passed. Run `make down`."
+        fail_msg: "The deadline {{ bench_deadline_display }} has passed. Run `{{ 'down' | bench_command }}`."
         quiet: true
 
     - name: Require the time left within the limit
@@ -123,7 +140,11 @@
       ansible.builtin.import_tasks: ../tasks/estimate-session-cost.yml
       vars:
         cost_inputs: "{{ bench_session_outputs | combine({'hours': extend_total_hours}) }}"
-        cost_added_hours: "{{ extend_hours }}"
+        cost_added_hours: "{{ undef() if extend_finalizing else extend_hours }}"
+
+    - name: Finish checking the already recorded extension
+      ansible.builtin.meta: end_play
+      when: extend_finalizing
 
     - name: Show the extension before applying it
       ansible.builtin.debug:
@@ -144,7 +165,7 @@
       vars:
         ansible_callback_diy_runner_on_unreachable_msg: >-
           {{ 'Could not reach the instance.' | bench_color('error') }} If the local IP changed,
-          run {{ "`make up ARGS='--ssh-ip self-ip'`" | bench_color('command') }},
+          run {{ ('`' ~ ('up' | bench_command(ssh_ip='self-ip')) ~ '`') | bench_color('command') }},
           then retry {{ ('`' ~ ('extend' | bench_command) ~ '`') | bench_color('command') }}.
 
     - name: Write the extended Terraform variables
@@ -169,21 +190,13 @@
             plan_file_path: "{{ extend_plan }}"
             plan_description: deadline changes
 
-        - name: Allow only deadline updates and removal of the old hourly reminder
+        - name: Allow only deadline updates and migration of the original session's alerts
           ansible.builtin.assert:
             that:
-              - extend_updates | map(attribute='address') | difference(extend_deadline_resources) | length == 0
-              - extend_deletions | map(attribute='address') | difference(['aws_scheduler_schedule.reminder[0]']) | length == 0
-              - (extend_updates | length) + (extend_deletions | length) == bench_plan_changes | length
+              - bench_plan_changes | bench_extension_allowed(bench_session_name)
             fail_msg: Terraform would change more than the deadline. Run `make status` to check the session.
             quiet: true
           vars:
-            extend_deadline_resources:
-              - time_offset.deadline
-              - aws_scheduler_schedule.terminate
-              - aws_scheduler_schedule.warning
-            extend_updates: "{{ bench_plan_changes | selectattr('change.actions', 'equalto', ['update']) | list }}"
-            extend_deletions: "{{ bench_plan_changes | selectattr('change.actions', 'equalto', ['delete']) | list }}"
             ansible_callback_diy_runner_on_failed_msg: ""
 
         - name: Warn when the instance could shut down during the extension
@@ -197,7 +210,7 @@
           ansible.builtin.assert:
             that:
               - bench_seconds_left | int > 0
-            fail_msg: "The deadline {{ bench_deadline_display }} passed while preparing the extension. Run `make down`."
+            fail_msg: "The deadline {{ bench_deadline_display }} passed while preparing the extension. Run `{{ 'down' | bench_command }}`."
             quiet: true
           vars:
             ansible_callback_diy_runner_on_failed_msg: ""
@@ -220,7 +233,7 @@
               Could not move the deadline in '{{ bench_terraform_dir }}':
               {{ bench_terraform_error }}
               {% if bench_seconds_left | int > 0 %}
-              The instance may still power off at the old deadline. Run the same `{{ 'extend' | bench_command }}` again, or `make down`.
+              The instance may still power off at the old deadline. Run the same `{{ 'extend' | bench_command }}` again, or `{{ 'down' | bench_command }}`.
               {% endif %}
       always:
         - name: Remove the temporary deadline plan
@@ -251,6 +264,10 @@
     extend_deadline_calendar: "{{ hostvars['localhost'].bench_session_outputs.deadline_calendar }}"
 
   tasks:
+    - name: Skip moving the timer if the extension was already recorded
+      ansible.builtin.meta: end_play
+      when: hostvars['localhost'].extend_finalizing
+
     - name: Validate the new deadline
       ansible.builtin.assert:
         that:
@@ -284,28 +301,14 @@
         daemon_reload: true
       become: true
 
-    - name: Read the deadline timer's schedule
-      ansible.builtin.command:
-        argv:
-          - systemctl
-          - show
-          - bench-deadline.timer
-          - --property=UnitFileState,ActiveState,TimersCalendar
-      register: extend_timer_calendar
-      changed_when: false
-      become: true
-
     - name: Require the new deadline on the instance
-      ansible.builtin.assert:
-        that:
-          - "'UnitFileState=enabled' in extend_timer_calendar.stdout_lines"
-          - "'ActiveState=active' in extend_timer_calendar.stdout_lines"
-          - ('OnCalendar=' ~ extend_deadline_calendar ~ ' UTC') in extend_timer_calendar.stdout
-        fail_msg: >-
-          The instance's deadline timer reads '{{ extend_timer_calendar.stdout }}',
+      ansible.builtin.import_tasks: ../tasks/check-deadline-timer.yml
+      become: true
+      vars:
+        deadline_calendar: "{{ extend_deadline_calendar }}"
+        deadline_timer_error: >-
+          The instance's deadline timer reads '{{ bench_deadline_timer.stdout or bench_deadline_timer.stderr }}',
           expected {{ extend_deadline_calendar }} UTC. Run the same `{{ 'extend' | bench_command }}` again.
-        quiet: true
-      register: extend_timer_verified
 
 - name: Finish extending the benchmark session
   hosts: localhost
@@ -313,31 +316,41 @@
   gather_facts: false
 
   tasks:
-    - name: Require the instance to have confirmed the extended deadline
-      ansible.builtin.assert:
-        that:
-          - timer_check is defined
-          - timer_check is succeeded and timer_check is not skipped
-        fail_msg: "{{ bench_pending_extension }}"
-        quiet: true
-      vars:
-        timer_check: "{{ hostvars[groups['benchmark'] | first].extend_timer_verified }}"
+    - name: Record the verified extension
+      when: not extend_finalizing
+      block:
+        - name: Require the instance to have confirmed the extended deadline
+          ansible.builtin.assert:
+            that:
+              - timer_check is defined
+              - timer_check is succeeded and timer_check is not skipped
+            fail_msg: "{{ bench_pending_extension }}"
+            quiet: true
+          vars:
+            timer_check: "{{ hostvars[groups['benchmark'] | first].bench_deadline_timer_verified }}"
 
-    - name: Record the extended Terraform variables
-      ansible.builtin.copy:
-        src: "{{ bench_extend_tfvars_file }}"
-        dest: "{{ bench_tfvars_file }}"
-        mode: "u=rw,g=,o="
-      no_log: true
+        - name: Record the extended Terraform variables
+          ansible.builtin.copy:
+            src: "{{ bench_extend_tfvars_file }}"
+            dest: "{{ bench_tfvars_file }}"
+            mode: "u=rw,g=,o="
+          no_log: true
+
+    - name: Read the session's hardware details
+      ansible.builtin.import_tasks: ../tasks/read-session-hardware.yml
+
+    - name: Show the new deadline and session cost
+      ansible.builtin.debug:
+        msg:
+          - "{{ 'SESSION DETAILS' | bench_heading }}"
+          - >-
+            {{ ('Session already extended. No more time added.' if extend_finalizing else 'Session extended.') | bench_color('success') }}
+            `{{ bench_session_name }}` · AWS and the instance confirmed the new deadline.
+          - "{{ bench_session_outputs.instance_type | bench_color('value') }} · {{ bench_hardware_line }}"
+          - "Deadline: {{ bench_deadline_display | bench_color('value') }}, {{ bench_time_left | bench_color('limit') }} left"
+          - "{{ bench_cost_summary }}"
 
     - name: Remove the extended Terraform variables file
       ansible.builtin.file:
         path: "{{ bench_extend_tfvars_file }}"
         state: absent
-
-    - name: Show the new deadline and session cost
-      ansible.builtin.debug:
-        msg:
-          - "{{ 'Session extended.' | bench_color('success') }} AWS and the instance confirmed the new deadline."
-          - "Deadline: {{ bench_deadline_display | bench_color('value') }}, {{ bench_time_left | bench_color('limit') }} left"
-          - "{{ bench_cost_summary }}"

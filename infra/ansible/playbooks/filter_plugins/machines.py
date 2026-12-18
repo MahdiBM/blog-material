@@ -154,7 +154,7 @@ def on_demand_products(raw):
         name = attributes["instanceType"]
         rates = [
             Decimal(dimension["pricePerUnit"]["USD"])
-            for term in product["terms"].get("OnDemand", {}).values()
+            for term in product.get("terms", {}).get("OnDemand", {}).values()
             for dimension in term["priceDimensions"].values()
             if "USD" in dimension["pricePerUnit"]
         ]
@@ -183,25 +183,83 @@ def machine_name(name, palette):
 
 
 def launch_command(name, palette):
-    command = palette.get("cyan")
-    prefix = highlight("  make up ARGS='--type ", command, bold=True)
+    command = palette.get("command")
+    family = name.split(".", 1)[0]
+    prefix = highlight(f"  make up ARGS='--name instance-{family} --type ", command, bold=True)
     suffix = highlight(" --hours 1 --market spot'", command, bold=True)
     return prefix + machine_name(name, palette) + suffix
+
+
+def processor_colors(arch, cpu):
+    arch_color = "cyan" if arch == "arm64" else "purple"
+    vendor = re.search(r"\b(intel|amd)\b", cpu, re.IGNORECASE)
+    cpu_color = PROCESSOR_COLORS[vendor[0].lower()] if vendor else arch_color
+    return arch_color, cpu_color
+
+
+def machine_architecture(spec):
+    return next((arch for arch in ("arm64", "x86_64") if arch in spec["architectures"]), None)
+
+
+def valid_hardware(spec):
+    return (
+        isinstance(spec.get("type"), str) and isinstance(spec.get("architectures"), list) and machine_architecture(spec)
+        and isinstance(spec.get("metal"), bool) and isinstance(spec.get("vcpus"), int) and isinstance(spec.get("memory"), int)
+        and isinstance(spec.get("processor", "-"), str)
+    )
+
+
+def bench_saved_hardware(filename, instance_type):
+    path = Path(filename)
+    with suppress(OSError, ValueError, AttributeError, TypeError):
+        if not path.is_symlink():
+            spec = json.loads(path.read_bytes())
+            if spec.get("type") == instance_type and valid_hardware(spec):
+                return {instance_type: spec}
+    return {}
+
+
+def bench_instance_hardware(descriptions, pricing):
+    products = {}
+    with suppress(KeyError, ValueError, TypeError, AttributeError, InvalidOperation):
+        products = on_demand_products(pricing)
+    specs = {}
+    with suppress(KeyError, ValueError, TypeError, AttributeError):
+        for spec in json.loads(descriptions):
+            if valid_hardware(spec):
+                name = spec["type"]
+                specs[name] = {**spec, "processor": products.get(name, (None, "-"))[1]}
+    return specs
+
+
+def bench_session_hardware(spec, palette):
+    if not spec:
+        return "Hardware details unavailable."
+    arch = machine_architecture(spec)
+    cpu = spec.get("processor") or "-"
+    arch_color, cpu_color = processor_colors(arch, cpu)
+    vcpus = spec["vcpus"]
+    full = has_full_pmu(spec["type"], spec["metal"], set() if spec["metal"] else full_counter_sizes())
+    return " · ".join((
+        highlight(cpu, palette.get(cpu_color)) if cpu != "-" else "Processor unavailable",
+        highlight(arch, palette.get(arch_color)),
+        highlight(f"{vcpus} vCPU{'s' if vcpus != 1 else ''}", palette.get("value")),
+        highlight(f"{spec['memory'] / 1024:g} GiB RAM", palette.get("value")),
+        "PMU: " + (highlight("full", palette.get("yellow"), bold=True) if full else "full support unconfirmed"),
+    ))
 
 
 def format_row(row, width, palette):
     name, arch, spot, interrupted, pmu, cpu, vcpus, memory, price = row
     machine = machine_name(f"{name:<20}", palette)
-    arch_color = "cyan" if arch == "arm64" else "purple"
-    vendor = re.search(r"\b(intel|amd)\b", cpu, re.IGNORECASE)
-    cpu_color = PROCESSOR_COLORS[vendor[0].lower()] if vendor else arch_color
+    arch_color, cpu_color = processor_colors(arch, cpu)
     architecture = highlight(f"{arch:<6}", palette.get(arch_color))
     processor = highlight(f"{cpu:<{width}}", palette.get(cpu_color) if cpu != "-" else None)
-    capacity = highlight(f"{vcpus:>5} {memory:>7}", palette.get("blue"))
-    spot_price = highlight(f"{spot:>9}", palette.get("green") if spot != "-" else None)
-    history = highlight(f"{interrupted:>11}", palette.get("yellow") if interrupted.startswith(">") else None)
+    capacity = highlight(f"{vcpus:>5} {memory:>7}", palette.get("value"))
+    spot_price = highlight(f"{spot:>9}", palette.get("price") if spot != "-" else None)
+    history = highlight(f"{interrupted:>11}", palette.get("warning") if interrupted.startswith(">") else None)
     counters = highlight(f"{pmu:<4}", palette.get("yellow") if pmu == "full" else None, bold=True)
-    on_demand = highlight(f"{price:>10}", palette.get("yellow") if price != "-" else None)
+    on_demand = highlight(f"{price:>10}", palette.get("limit") if price != "-" else None)
     return (
         f"{machine} {architecture} {spot_price} {history}  {counters}  {processor} "
         f"{capacity} {on_demand}"
@@ -231,7 +289,7 @@ def benchmark_machines(descriptions, zones, spot_prices, pricing, region, option
             continue
         if not min_cpu <= spec["vcpus"] <= max_cpu:
             continue
-        arch = next((a for a in ("arm64", "x86_64") if a in spec["architectures"]), None)
+        arch = machine_architecture(spec)
         if not arch or (options["arch"] and options["arch"] != arch):
             continue
         full = has_full_pmu(name, spec["metal"], counter_sizes)
@@ -263,32 +321,118 @@ def benchmark_machines(descriptions, zones, spot_prices, pricing, region, option
         return f"No instance types in {region} match the filters. `make list-machines ARGS=--help` lists the available filters."
 
     palette = options["palette"]
-    location = highlight(region, palette.get("cyan"), bold=True)
-    help_command = highlight("./infra/list-machines.sh --help", palette.get("cyan"), bold=True)
-    lines = [f"{location} · {len(rows)} Linux types · USD/hour per instance · {help_command}"]
+    location = highlight(region, palette.get("value"), bold=True)
+    help_command = highlight("./infra/list-machines.sh --help", palette.get("command"), bold=True)
+    type_label = "type" if len(rows) == 1 else "types"
+    lines = [f"{location} · {len(rows)} Linux {type_label} · USD/hour per instance · {help_command}"]
     if trials:
         trial_price, trial = min(trials)
-        offer = highlight(f"${bench_usd(trial_price)}/h", palette.get("green"))
+        offer = highlight(f"${bench_usd(trial_price)}/h", palette.get("price"))
         lines.append(f"Cheapest Spot Instance with full CPU counters ({offer})")
         lines.append(launch_command(trial, palette))
         if metals and min(metals)[1] != trial:
             metal_price, metal = min(metals)
-            offer = highlight(f"${bench_usd(metal_price)}/h", palette.get("green"))
+            offer = highlight(f"${bench_usd(metal_price)}/h", palette.get("price"))
             lines.append(f"Cheapest bare-metal Spot Instance ({offer})")
             lines.append(launch_command(metal, palette))
     else:
         lines.append("No matching instance type has full counters and both prices. You can broaden the filters or try again later.")
+    lines.extend(("", options["table_heading"]))
     lines.append(f"Interrupted = share of each type's Linux Spot Instances interrupted in {region} over the last 30 days (- = unavailable).")
     header = ("TYPE", "Arch", "Spot", "Interrupted", "PMU", "Processor", "vCPUs", "RAM GiB", "On-Demand")
     headings = format_row(header, cpu_width, {})
-    lines.append(highlight(headings, palette.get("cyan"), bold=True))
+    lines.append(highlight(headings, palette.get("heading"), bold=True))
     lines.extend(format_row(row, cpu_width, palette) for _, _, row in sorted(rows))
+    return "\n".join(lines)
+
+
+def bench_standard_usage(instances, pattern):
+    usage = {"spot": 0, "on-demand": 0}
+    if instances is None:
+        return dict.fromkeys(usage)
+    for instance in instances:
+        if instance["state"] not in ("running", "pending") or not re.match(pattern, instance["type"]):
+            continue
+        market = instance.get("market") or "on-demand"
+        if market in usage and usage[market] is not None:
+            cores, threads = instance.get("cores"), instance.get("threads")
+            if cores and threads:
+                usage[market] += cores * threads
+            else:
+                usage[market] = None
+    return usage
+
+
+def bench_session_table(sessions, instances, prices, now, palette, *, cost_heading, hardware=None):
+    states = {item["id"]: item["state"] for item in instances or []}
+    zones = {}
+    for session in sessions.values():
+        if session.get("market") == "spot" and session.get("availability_zone"):
+            zones.setdefault(session.get("instance_type"), set()).add(session["availability_zone"])
+    offers = bench_spot_offers(zones, prices)
+    rates = {(kind, offer["zone"]): Decimal(offer["price"]) for kind, entries in offers.items() for offer in entries}
+    rows = [("SESSION NAME", "TYPE", "MARKET", "ZONE", "STATE", "TIME LEFT", "EST./H", "MAX/H")]
+    estimated = maximum = Decimal(0)
+    missing_estimate = missing_maximum = False
+    for name, session in sessions.items():
+        kind, zone = session.get("instance_type", "-"), session.get("availability_zone", "-")
+        market = session.get("market", "-")
+        state = states.get(session.get("instance_id"), "unknown" if instances is None else "not found")
+        if not session.get("instance_id"):
+            state = "starting" if session.get("busy") else "incomplete"
+        if session.get("invalid"):
+            state = "invalid state"
+        estimate = limit = remaining = "-"
+        if state in ("running", "pending") and session.get("hourly_price_usd") and session.get("deadline_unix"):
+            seconds = int(session["deadline_unix"]) - now
+            hours, remainder = divmod(seconds, 3600)
+            remaining = f"{hours:02}:{remainder // 60:02}:{remainder % 60:02}" if seconds > 0 else "passed"
+            cap = Decimal(str(session["hourly_price_usd"]))
+            rate = rates.get((kind, zone)) if market == "spot" else cap
+            maximum += cap
+            limit = "$" + bench_usd(cap, maximum=True)
+            if rate is not None:
+                estimated += rate
+                estimate = "$" + bench_usd(rate)
+            else:
+                missing_estimate = True
+        elif state not in ("terminated", "stopped"):
+            missing_estimate = missing_maximum = True
+        rows.append((name, kind, market.title(), zone, state, remaining, estimate, limit))
+
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    lines = []
+    for index, row in enumerate(rows):
+        state_color = "success" if row[4] == "running" else "warning"
+        styles = ("value", None, None, None, state_color, "error" if row[5] == "passed" else "limit", "price", "limit")
+        cells = []
+        for column, value in enumerate(row):
+            cell = value.rjust(widths[column]) if column >= 5 else value.ljust(widths[column])
+            cells.append(highlight(cell, palette.get(styles[column] if index else "heading"), bold=index == 0))
+        lines.append("  ".join(cells))
+        if index and sessions[row[0]].get("instance_id") and row[1] != "-":
+            lines.append("  " + bench_session_hardware((hardware or {}).get(row[1]), palette))
+    if not sessions:
+        lines.append("No sessions recorded in this checkout. `make list-machines` shows available instance types.")
+    else:
+        total = "unavailable" if missing_estimate else "$" + bench_usd(estimated)
+        cap = "unavailable" if missing_maximum else "$" + bench_usd(maximum, maximum=True)
+        total = highlight(total, palette.get("warning" if missing_estimate else "price"), bold=True)
+        cap = highlight(cap, palette.get("limit"), bold=True)
+        lines.extend(("", cost_heading))
+        lines.append(f"  Estimated {total} · Maximum {cap}")
+        lines.append("For details, run `make status ARGS='-n <name>'`.")
     return "\n".join(lines)
 
 
 class FilterModule:
     def filters(self):
         return {
+            "bench_saved_hardware": bench_saved_hardware,
+            "bench_instance_hardware": bench_instance_hardware,
+            "bench_session_hardware": bench_session_hardware,
+            "bench_session_table": bench_session_table,
+            "bench_standard_usage": bench_standard_usage,
             "bench_machine_zones": bench_machine_zones,
             "bench_spot_offers": bench_spot_offers,
             "bench_usd": bench_usd,

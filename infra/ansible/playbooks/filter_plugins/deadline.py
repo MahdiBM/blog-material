@@ -33,8 +33,8 @@ def bench_schedule_error(raw, session, project, pending_hours=0):
         return "The schedule does not call EC2 TerminateInstances."
     if target.get("RoleArn") != f"arn:aws:iam::{session['account_id']}:role/{project}-scheduler":
         return "The termination schedule uses a different IAM role."
-    if not isinstance(payload, dict) or payload.get("InstanceIds") != [session["instance_id"]]:
-        return f"The termination schedule must target only {session['instance_id']}."
+    if payload != {"InstanceIds": [session["instance_id"]]}:
+        return f"The termination request must contain only the ID of {session['instance_id']}."
 
     deadline = datetime.fromtimestamp(int(session["deadline_unix"]), UTC)
     expected = {f"at({deadline:%Y-%m-%dT%H:%M:%S})"}
@@ -49,10 +49,38 @@ def bench_schedule_error(raw, session, project, pending_hours=0):
     return ""
 
 
+def bench_extension_allowed(changes, name):
+    for resource in changes:
+        address = resource["address"]
+        change = resource["change"]
+        if change["actions"] != ["update"]:
+            return False
+        if address in ("time_offset.deadline", "aws_scheduler_schedule.terminate", "aws_scheduler_schedule.warning"):
+            continue
+        if name != "default":
+            return False
+        before, after = change["before"], change["after"]
+        if address == "aws_cloudwatch_metric_alarm.schedule_errors":
+            message = after.get("alarm_description")
+            expected = {**before, "alarm_description": message}
+        elif address == "aws_cloudwatch_event_target.spot_interruptions[0]":
+            old, new = before.get("input_transformer") or [], after.get("input_transformer") or []
+            if len(old) != 1 or len(new) != 1:
+                return False
+            message = new[0].get("input_template")
+            expected = {**before, "input_transformer": [{**old[0], "input_template": message}]}
+        else:
+            return False
+        if not message or "--name default" not in message or after != expected:
+            return False
+    return True
+
+
 class FilterModule:
     def filters(self):
         return {
             "bench_display_time": bench_display_time,
             "bench_display_time_left": bench_display_time_left,
+            "bench_extension_allowed": bench_extension_allowed,
             "bench_schedule_error": bench_schedule_error,
         }

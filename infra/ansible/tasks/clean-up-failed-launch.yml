@@ -10,6 +10,15 @@
       vars:
         ansible_callback_diy_runner_on_failed_msg: ""
 
+    - name: clean-up-failed-launch | Check the AWS account and region before cleanup
+      ansible.builtin.import_tasks: check-aws-login.yml
+
+    - name: clean-up-failed-launch | Verify ownership before destroying resources
+      ansible.builtin.import_tasks: check-session-ownership.yml
+
+    - name: clean-up-failed-launch | Terminate the instance before removing its AWS deadline
+      ansible.builtin.import_tasks: terminate-instance.yml
+
     - name: clean-up-failed-launch | Destroy resources from the failed launch
       cloud.terraform.terraform:
         project_path: "{{ bench_terraform_dir }}"
@@ -50,7 +59,7 @@
         msg: |-
           {{ up_launch_error }}
           Could not verify cleanup: {{ bench_terraform_error }}
-          Run `make down` now.
+          Run `{{ 'down' | bench_command }}` now.
 
 - name: clean-up-failed-launch | Report the launch error
   ansible.builtin.fail:
@@ -65,7 +74,7 @@
       {% endif %}
       {% elif up_launch_error is search('MaxSpotInstanceCountExceeded|VcpuLimitExceeded|InstanceLimitExceeded') %}
       {{ up_instance_type }} needs {{ up_vcpus }} vCPUs. This launch would exceed the {{ up_market | title }} Instance quota in {{ bench_region }}.
-      {% if up_instance_type is match(bench_standard_instance_pattern) %}
+      {% if up_standard_instance %}
       Run `make check-quota` and check how many vCPUs are already in use.
       {% else %}
       Check the {{ up_market | title }} Instance quota for this instance family in AWS Service Quotas.

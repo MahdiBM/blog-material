@@ -17,7 +17,8 @@
       - json
   vars:
     pricing_type_filter: >-
-      {{ [{'Type': 'TERM_MATCH', 'Field': 'instanceType', 'Value': pricing_instance_type}] if pricing_instance_type else [] }}
+      {{ [{'Type': 'ANY_OF' if instance_types | length > 1 else 'TERM_MATCH', 'Field': 'instanceType', 'Value': instance_types | join(',')}]
+         if instance_types else [] }}
     pricing_filters:
       - {Type: TERM_MATCH, Field: marketoption, Value: OnDemand}
       - {Type: TERM_MATCH, Field: regionCode, Value: "{{ bench_region }}"}
@@ -28,3 +29,4 @@
       - {Type: TERM_MATCH, Field: licenseModel, Value: No License required}
   register: pricing_result
   changed_when: false
+  failed_when: pricing_result.rc != 0 and not (pricing_optional | default(false))

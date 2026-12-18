@@ -12,6 +12,9 @@
         - name: Read the AWS profile
           ansible.builtin.import_tasks: ../tasks/read-aws-profile.yml
 
+        - name: Count the project's pending and running instances
+          ansible.builtin.import_tasks: ../tasks/read-project-usage.yml
+
         - name: Read the Standard quotas for Spot Instances and On-Demand Instances
           ansible.builtin.include_tasks: ../tasks/read-vcpu-quota.yml
           loop: "{{ bench_markets }}"
@@ -68,12 +71,18 @@
           {% macro updated(request) -%}
           {% if request.LastUpdated is defined and request.LastUpdated != request.Created %} · updated {{ stamp(request.LastUpdated) }}{% endif %}
           {%- endmacro %}
-          Standard EC2 vCPU quotas in {{ bench_region | bench_color('value') }}
+          {{ ('CURRENT EC2 vCPU QUOTAS · ' ~ bench_region) | bench_heading }}
+          These quotas don't cover the few non-Standard groups such as X and U.
           `make list-machines` shows vCPUs per instance. Each limit includes the vCPUs already in use for that market.
           {% for market in bench_markets %}
           {% set limit = bench_vcpu_quotas[market] %}
           {% set applied = '%d vCPUs' | format(limit) if limit is not none else 'unavailable' %}
             {{ market | title }} Instances: {{ applied | bench_color('warning' if limit is none else 'error' if limit == 0 else 'limit') }}
+          {% if bench_project_usage[market] is not none %}
+              This project uses {{ bench_project_usage[market] }} vCPUs across pending and running instances.
+          {% else %}
+              Project usage unavailable. EC2 checks the remaining quota at launch.
+          {% endif %}
           {% if quota_history[market] is none %}
               {{ 'Request history unavailable.' | bench_color('warning') }} Check AWS Service Quotas for pending requests.
           {% else %}
@@ -98,22 +107,24 @@
         - name: Show whether Spot Instances are enabled for this setup
           ansible.builtin.debug:
             msg: |-
+
+              {{ 'SPOT INSTANCE ACCESS' | bench_heading }}
               {% if bench_spot_role.rc != 0 %}
               {{ 'Service-linked role missing.' | bench_color('warning') }} To launch Spot Instances, create {{ bench_spot_service_linked_role }} once.
                 {{ bench_create_spot_role | bench_color('command') }}
               {% elif bench_vcpu_quotas.spot is none %}
               Service-linked role ready. {{ 'Quota unknown.' | bench_color('warning') }} Check the Standard Spot Instance quota in AWS Service Quotas.
               {% elif bench_vcpu_quotas.spot == 0 %}
-              {{ 'Spot Instance quota is zero.' | bench_color('error') }} The role is ready. Follow the instructions below for Spot Instances before launching.
+              {{ 'Standard Spot Instance quota is zero.' | bench_color('error') }} The role is ready. See below for quota increases.
               {% else %}
-              {{ 'Spot Instances are enabled for this setup.' | bench_color('success') }} No action needed if the instance fits the quota.
+              {{ 'Standard Spot Instances are enabled for this setup.' | bench_color('success') }} No action needed if the instance fits the quota.
               {% endif %}
       always:
         - name: Suggest increases for both Standard quotas
           ansible.builtin.debug:
             msg: |-
 
-              If these limits are too low
+              {{ 'IF THESE LIMITS ARE TOO LOW' | bench_heading }}
               {{ quota_suggestions | trim | indent(2, first=true) }}
           vars:
             quota_request: service-quotas request-service-quota-increase --service-code ec2

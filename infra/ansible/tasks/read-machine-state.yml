@@ -12,7 +12,7 @@
       - bench_session_outputs.deadline_unix is defined
       - bench_session_outputs.deadline_calendar is defined
       - bench_session_outputs.public_ip is defined
-    fail_msg: "The session is incomplete. The last `make up` did not finish. Run `make down`."
+    fail_msg: "The session is incomplete. The last `make up` did not finish. Run `{{ 'down' | bench_command }}`."
     quiet: true
 
 - name: read-machine-state | Read the instance's state and the reason for it

@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from infra.ansible.playbooks.filter_plugins.deadline import bench_display_time_left, bench_schedule_error
+from infra.ansible.playbooks.filter_plugins.deadline import bench_display_time_left, bench_extension_allowed, bench_schedule_error
 
 
 class TimeLeftTests(unittest.TestCase):
@@ -11,6 +11,35 @@ class TimeLeftTests(unittest.TestCase):
         self.assertEqual(bench_display_time_left(1), "0h 0m 1s")
         self.assertEqual(bench_display_time_left(0), "passed")
         self.assertEqual(bench_display_time_left(-1), "passed")
+
+
+class ExtensionPlanTests(unittest.TestCase):
+    def test_only_the_original_session_can_upgrade_alert_text(self):
+        for address, before, after in (
+            ("aws_cloudwatch_metric_alarm.schedule_errors",
+             {"alarm_description": "make down"}, {"alarm_description": "make down ARGS='--name default'"}),
+            ("aws_cloudwatch_event_target.spot_interruptions[0]",
+             {"input_transformer": [{"input_template": "make down"}]},
+             {"input_transformer": [{"input_template": "make down ARGS='--name default'"}]}),
+        ):
+            with self.subTest(address=address):
+                change = {"actions": ["update"], "before": before, "after": after}
+                plan = [{"address": address, "change": change}]
+                self.assertTrue(bench_extension_allowed(plan, "default"))
+                self.assertFalse(bench_extension_allowed(plan, "arm"))
+                with patch.dict(after, {"arn": "different"}):
+                    self.assertFalse(bench_extension_allowed(plan, "default"))
+                with patch.dict(change, {"actions": ["delete", "create"]}):
+                    self.assertFalse(bench_extension_allowed(plan, "default"))
+
+    def test_extensions_keep_the_deadline_allowlist(self):
+        plan = [{"address": "aws_scheduler_schedule.terminate", "change": {"actions": ["update"]}}]
+        self.assertTrue(bench_extension_allowed(plan, "arm"))
+        for address in ("aws_scheduler_schedule.reminder[0]", "aws_instance.bench"):
+            with self.subTest(address=address):
+                deletion = {"address": address, "change": {"actions": ["delete"]}}
+                self.assertFalse(bench_extension_allowed([*plan, deletion], "default"))
+                self.assertFalse(bench_extension_allowed([*plan, deletion], "arm"))
 
 
 class TerminationScheduleTests(unittest.TestCase):
@@ -47,6 +76,8 @@ class TerminationScheduleTests(unittest.TestCase):
         for field, value in (
             ("Arn", "wrong"), ("RoleArn", "wrong"), ("Input", "invalid"),
             ("Input", json.dumps({"InstanceIds": ["i-bench", "i-other"]})),
+            ("Input", json.dumps({"InstanceIds": ["i-bench"], "DryRun": True})),
+            ("Input", json.dumps({"InstanceIds": ["i-bench"], "Force": True})),
         ):
             with self.subTest(field=field), patch.dict(self.schedule["Target"], {field: value}):
                 self.assertTrue(self.error())

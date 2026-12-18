@@ -6,9 +6,11 @@
       - scheduler
       - get-schedule
       - --group-name
-      - "{{ bench_project }}"
+      - "{{ bench_schedule_group_name }}"
       - --name
       - terminate
+      - --region
+      - "{{ bench_region }}"
       - --output
       - json
       - --profile
@@ -31,6 +33,6 @@
       - not bench_schedule_error
     fail_msg: |-
       {{ bench_schedule_error }}
-      AWS termination is unconfirmed. Run `make status` to check the session or `make down` to clean up.
+      AWS termination is unconfirmed. Run `{{ 'status' | bench_command }}` to check the session or `{{ 'down' | bench_command }}` to clean up.
     quiet: true
   when: schedule_required | default(true)

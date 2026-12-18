@@ -3,6 +3,8 @@ resource "aws_sns_topic" "alerts" {
 }
 
 data "aws_iam_policy_document" "alerts" {
+  policy_id = trimspace(file("${path.module}/policy-id.txt"))
+
   statement {
     sid = "AccountOwner"
     actions = [
@@ -34,9 +36,9 @@ data "aws_iam_policy_document" "alerts" {
     }
 
     condition {
-      test     = "ArnEquals"
+      test     = "ArnLike"
       variable = "aws:SourceArn"
-      values   = [module.constants.spot_interruption_rule_arn]
+      values   = module.constants.spot_interruption_rule_source_arns
     }
   }
 
@@ -51,9 +53,15 @@ data "aws_iam_policy_document" "alerts" {
     }
 
     condition {
-      test     = "ArnEquals"
+      test     = "ArnLike"
       variable = "aws:SourceArn"
-      values   = [module.constants.schedule_errors_alarm_arn]
+      values   = module.constants.schedule_errors_alarm_source_arns
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
     }
   }
 }
@@ -64,6 +72,7 @@ resource "aws_sns_topic_policy" "alerts" {
 
   depends_on = [
     aws_budgets_budget.monthly,
+    aws_ce_cost_allocation_tag.session_name,
     aws_iam_role_policy.scheduler,
     aws_sns_topic_subscription.alerts_email,
   ]
@@ -78,6 +87,13 @@ resource "aws_sns_topic_subscription" "alerts_email" {
 resource "aws_ce_cost_allocation_tag" "bench" {
   tag_key = module.constants.cost_allocation_tag_key
   status  = "Active"
+}
+
+resource "aws_ce_cost_allocation_tag" "session_name" {
+  tag_key = module.constants.session_name_tag_key
+  status  = "Active"
+
+  depends_on = [aws_sns_topic.alerts]
 }
 
 resource "aws_budgets_budget" "monthly" {

@@ -5,30 +5,57 @@
   gather_facts: false
 
   vars:
-    sync_index_file: "{{ bench_session_dir }}/snapshot.index"
-    sync_file_list: "{{ bench_session_dir }}/sync-files"
+    sync_index_file: "{{ bench_sync_workspace }}/snapshot.index"
+    sync_file_list: "{{ bench_sync_workspace }}/sync-files"
+    sync_snapshot_directory: "{{ bench_sync_workspace }}/checkout"
     sync_git_environment:
       GIT_INDEX_FILE: "{{ sync_index_file }}"
 
   tasks:
+    - name: Read the selected session for a standalone sync
+      ansible.builtin.include_tasks: ../tasks/read-session.yml
+      when: bench_session_outputs is not defined
+
     - name: Require a session
       ansible.builtin.assert:
         that:
           - groups['benchmark'] | length == 1
+          - hostvars[groups['benchmark'] | first].ansible_host == bench_session_outputs.public_ip
         fail_msg: "No benchmark instance in the local inventory. Run `make status` to check the session before syncing."
         quiet: true
+      vars:
+        ansible_callback_diy_playbook_on_task_start_msg: |-
 
-    - name: Remove the previous snapshot index
-      ansible.builtin.file:
-        path: "{{ sync_index_file }}"
-        state: absent
+          {{ 'CHECKOUT SYNC' | bench_heading }}
 
-    - name: Read HEAD into the snapshot index
+    - name: Resolve the snapshot's base commit
+      ansible.builtin.command:
+        argv:
+          - git
+          - rev-parse
+          - --verify
+          - HEAD
+        chdir: "{{ bench_repository_dir }}"
+      register: sync_head_commit
+      changed_when: false
+
+    - name: Resolve the tree of the base commit
+      ansible.builtin.command:
+        argv:
+          - git
+          - rev-parse
+          - --verify
+          - "{{ sync_head_commit.stdout }}^{tree}"
+        chdir: "{{ bench_repository_dir }}"
+      register: sync_head_tree
+      changed_when: false
+
+    - name: Read the base tree into the snapshot index
       ansible.builtin.command:
         argv:
           - git
           - read-tree
-          - HEAD
+          - "{{ sync_head_commit.stdout }}"
         chdir: "{{ bench_repository_dir }}"
       environment: "{{ sync_git_environment }}"
       changed_when: true
@@ -41,7 +68,9 @@
           - --all
           - --
           - .
-          - ":(exclude,glob){{ bench_session_dir_in_repository | replace('.', '[.]') }}/**"
+          - ":(exclude,glob)infra/[.]session*/**"
+          - ":(exclude,glob)infra/terraform/**/terraform.tfstate*"
+          - ":(exclude,glob)infra/terraform/**/terraform.tfstate.d/**"
         chdir: "{{ bench_repository_dir }}"
       environment: "{{ sync_git_environment }}"
       changed_when: true
@@ -56,38 +85,17 @@
       register: sync_tree
       changed_when: false
 
-    - name: Resolve HEAD
+    - name: Stage the snapshot files from the captured tree
       ansible.builtin.command:
         argv:
-          - git
-          - rev-parse
-          - --verify
-          - HEAD
-        chdir: "{{ bench_repository_dir }}"
-      register: sync_head_commit
-      changed_when: false
-
-    - name: Resolve the tree of HEAD
-      ansible.builtin.command:
-        argv:
-          - git
-          - rev-parse
-          - --verify
-          - "HEAD^{tree}"
-        chdir: "{{ bench_repository_dir }}"
-      register: sync_head_tree
-      changed_when: false
-
-    - name: List the snapshot files
-      ansible.builtin.command:
-        argv:
-          - git
-          - ls-tree
-          - -r
-          - -z
-          - --name-only
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - "{{ lookup('ansible.builtin.file', 'sync.py') }}"
+          - stage
+          - "{{ bench_repository_dir }}"
           - "{{ sync_tree.stdout }}"
-        chdir: "{{ bench_repository_dir }}"
+          - "{{ sync_snapshot_directory }}"
+        expand_argument_vars: false
         strip_empty_ends: false
       register: sync_tree_files
       changed_when: false
@@ -118,7 +126,8 @@
   vars:
     sync_directory: /home/ubuntu/mahdibm-materials
     sync_record_path: /home/ubuntu/mahdibm-materials.snapshot
-    sync_file_list: "{{ bench_session_dir }}/sync-files"
+    sync_file_list: "{{ bench_sync_workspace }}/sync-files"
+    sync_snapshot_directory: "{{ bench_sync_workspace }}/checkout"
     sync_previous_file_list: "{{ bench_session_dir }}/synced-files"
     sync_pending_file_list: "{{ bench_session_dir }}/sync-pending-files"
     sync_fingerprint_script: "{{ lookup('ansible.builtin.file', 'sync.py') }}"
@@ -176,7 +185,8 @@
           - snapshot_files is string
           - sync_pending_fingerprints is mapping
           - sync_manifest_paths | map('split', '/') | flatten | intersect(['', '.', '..', '.git']) | length == 0
-          - sync_manifest_paths | select('match', '^' ~ (bench_session_dir_in_repository | regex_escape) ~ '(/|$)') | length == 0
+          - sync_manifest_paths | select('match', '^infra/[.]sessions?(/|$)') | length == 0
+          - sync_manifest_paths | select('match', '^infra/terraform/(.*/)?terraform[.]tfstate([./]|$)') | length == 0
           - snapshot_commit is defined
           - snapshot_commit is string
           - snapshot_commit is match('^[0-9a-f]{40}$')
@@ -235,7 +245,7 @@
           - -c
           - "{{ sync_fingerprint_script }}"
           - capture
-          - "{{ bench_repository_dir }}"
+          - "{{ sync_snapshot_directory }}"
         stdin: "{{ sync_new_paths | to_json }}"
         expand_argument_vars: false
       delegate_to: localhost
@@ -274,21 +284,20 @@
       vars:
         ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Syncing' | bench_color('progress') }} the checkout…"
       ansible.posix.synchronize:
-        src: "{{ bench_repository_dir }}/"
+        src: "{{ sync_snapshot_directory }}/"
         dest: "{{ sync_directory }}/"
         archive: true
         checksum: true
         delete: false
         owner: false
         group: false
+        times: false
         verify_host: true
         use_ssh_args: true
         rsync_opts:
           - --from0
           - "--files-from={{ sync_file_list | quote }}"
           - --no-recursive
-          - --omit-dir-times
-      register: sync_transfer
 
     - name: Remember the synced files
       ansible.builtin.copy:

@@ -14,12 +14,18 @@ import sys
 
 operation = sys.argv[2]
 responses = json.loads(os.environ["TEST_RESPONSES"])
+for fragment in json.loads(os.environ["TEST_AWS_ARGUMENTS"]).get(operation, []):
+    if not any(fragment in argument for argument in sys.argv[3:]):
+        sys.exit("Missing AWS argument: " + fragment)
 if operation not in responses:
     sys.exit("Unexpected AWS call: " + operation)
 response = responses[operation]
 if "--quota-code" in sys.argv and isinstance(response, dict):
     quota_code = sys.argv[sys.argv.index("--quota-code") + 1]
     response = response.get(quota_code, response)
+if isinstance(response, dict) and "by-id" in response:
+    direct = any(argument.startswith("Name=instance-id,") for argument in sys.argv)
+    response = response["by-id" if direct else "scoped"]
 if isinstance(response, dict) and "error" in response:
     sys.exit(response["error"])
 print(response if isinstance(response, str) else json.dumps(response))
@@ -34,12 +40,14 @@ class PreflightTests(unittest.TestCase):
         aws = self.root / "aws"
         aws.write_text(AWS)
         aws.chmod(0o700)
+        self.expected_arguments = {}
         self.responses = {
             "get-caller-identity": {"Account": "123456789012"},
             "get": "us-east-2",
+            "get-resources": [],
         }
 
-    def run_playbook(self, playbook, *, succeeds, **variables):
+    def run_playbook(self, playbook, *, succeeds, session="default", **variables):
         result = subprocess.run(
             [
                 "ansible-playbook", "-i", "inventory/benchmark.yml", str(playbook),
@@ -52,6 +60,9 @@ class PreflightTests(unittest.TestCase):
                 "ANSIBLE_NOCOLOR": "1",
                 "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
                 "TEST_RESPONSES": json.dumps(self.responses),
+                "TEST_AWS_ARGUMENTS": json.dumps(self.expected_arguments),
+                "BENCH_SESSION_NAME": session,
+                "TF_WORKSPACE": session,
             },
         )
         output = result.stdout + result.stderr
@@ -78,19 +89,72 @@ class PreflightTests(unittest.TestCase):
                     "playbooks/status.yml", succeeds=True, bench_session_exists=True,
                     bench_session_outputs=session, bench_session_dir=str(self.root), bench_seconds_left=3723,
                 )
+                self.assertLess(output.index("── SESSION DETAILS"), output.index("Session name:"))
+                self.assertIn("── TOTAL SESSION COST · 2 h · instance only ────────────────", output)
                 self.assertIn("$0.1068", output)
                 self.assertIn("(01:00:00 UTC)", output)
                 if state == "running":
-                    self.assertRegex(output, r"──── \d{4}-\d\d-\d\d \d\d:\d\d:\d\d \S+ \(\d\d:\d\d:\d\d UTC\) ────")
-                    self.assertIn("UTC) ──── The instance is up. You're still being billed for it.", output)
+                    self.assertRegex(output, r"── \d{4}-\d\d-\d\d \d\d:\d\d:\d\d \S+ \(\d\d:\d\d:\d\d UTC\) ──")
+                    self.assertIn("UTC) ── The instance is up. You're still being billed for it.", output)
                     self.assertIn("Time left: 1h 2m 3s", output)
                 else:
                     self.assertNotIn("being billed", output)
 
+    def test_status_reads_hardware_for_an_older_session_then_uses_the_saved_details(self):
+        session = {
+            "account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2a",
+            "instance_id": "i-bench", "instance_type": "c8g.metal-24xl", "public_ip": "192.0.2.1",
+            "hours": 2, "market": "on-demand", "hourly_price_usd": "1.25",
+            "deadline_unix": 1893459600, "deadline_calendar": "2030-01-01 01:00:00 UTC",
+        }
+        spec = {"type": session["instance_type"], "architectures": ["arm64"], "metal": True, "vcpus": 96, "memory": 196608}
+        self.responses.update({
+            "describe-instances": ["pending", None, None],
+            "describe-instance-types": [spec],
+            "get-products": {"PriceList": [json.dumps({"product": {"attributes": {
+                "instanceType": spec["type"], "physicalProcessor": "AWS Graviton4",
+            }}})]},
+        })
+        self.expected_arguments["describe-instance-types"] = ["--instance-types", spec["type"]]
+        self.expected_arguments["get-products"] = [spec["type"]]
+        for saved in (False, True):
+            with self.subTest(saved=saved):
+                if saved:
+                    (self.root / "hardware.json").write_text(json.dumps({**spec, "processor": "AWS Graviton4"}))
+                    del self.responses["describe-instance-types"], self.responses["get-products"]
+                output = self.run_playbook(
+                    "playbooks/status.yml", succeeds=True, bench_session_exists=True,
+                    bench_session_outputs=session, bench_session_dir=str(self.root),
+                )
+                self.assertIn("AWS Graviton4 · arm64 · 96 vCPUs · 192 GiB RAM · PMU: full", output)
+                self.assertLess(output.index("AWS Graviton4"), output.index("── TOTAL SESSION COST"))
+
+    def test_pending_spot_session_shows_an_estimate_without_a_billing_notice(self):
+        self.responses.update({"describe-instances": ["pending", None, None], "describe-spot-price-history": "0.0053"})
+        self.expected_arguments["describe-spot-price-history"] = ["--availability-zone", "us-east-2c", "c9gd.medium"]
+        output = self.run_playbook(
+            "playbooks/status.yml", succeeds=True, bench_session_exists=True, bench_session_dir=str(self.root),
+            bench_session_outputs={
+                "account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2c",
+                "instance_id": "i-bench", "instance_type": "c9gd.medium", "public_ip": "192.0.2.1",
+                "hours": 2, "market": "spot", "hourly_price_usd": "0.0534",
+                "deadline_unix": 1893459600, "deadline_calendar": "2030-01-01 01:00:00 UTC",
+            },
+            cost_interruption="unavailable", bench_seconds_left=3600,
+        )
+        self.assertIn("$0.0106   at $0.0053/h", output)
+        self.assertNotIn("being billed", output)
+
     def test_down_checks_aws_before_reporting_cleanup(self):
         self.responses.update({"describe-instances": [], "describe-volumes": [], "list-schedules": []})
+        self.expected_arguments.update({
+            "describe-instances": ["Name=tag:Project,Values=mahdibm-materials", '[?!(Tags[?Key==`"mahdibm-materials-session-costs"`])]'],
+            "describe-volumes": ["Name=tag:Project,Values=mahdibm-materials", '[?!(Tags[?Key==`"mahdibm-materials-session-costs"`])]'],
+            "list-schedules": ["mahdibm-materials"],
+        })
         output = self.run_playbook("playbooks/down.yml", succeeds=True, bench_session_dir=str(self.root / "session"))
-        self.assertLess(output.index("Checking AWS for anything left behind"), output.index("Session cleanup complete."))
+        self.assertLess(output.index("Checking AWS for anything left behind"), output.index("── CLEANUP SUMMARY"))
+        self.assertLess(output.index("── CLEANUP SUMMARY"), output.index("Session cleanup complete."))
 
     def test_bootstrap_reports_the_correct_login_for_expired_credentials(self):
         for error, command in (("ExpiredToken", "login"), ("SSO session expired", "sso login")):
@@ -104,12 +168,183 @@ class PreflightTests(unittest.TestCase):
         output = self.run_playbook("playbooks/check-bootstrap.yml", succeeds=False, bootstrap_action="bootstrap")
         self.assertIn("make aws ARGS='ec2 create-default-vpc'", output)
 
+    def test_bootstrap_allows_a_missing_or_project_owned_topic(self):
+        self.responses["describe-vpcs"] = ["vpc-default"]
+        self.expected_arguments["list-tags-for-resource"] = [
+            "arn:aws:sns:us-east-2:123456789012:mahdibm-materials-alerts", "us-east-2", "mahdibm-materials",
+        ]
+        tags = [
+            {"Key": "Project", "Value": "mahdibm-materials"},
+            {"Key": "ManagedBy", "Value": "terraform"},
+            {"Key": "mahdibm-materials-costs", "Value": "bootstrap"},
+        ]
+        for topic in (
+            {"error": "An error occurred (ResourceNotFound) when calling the ListTagsForResource operation"},
+            {"Tags": tags},
+            {"Tags": [*tags, {"Key": "mahdibm-materials-session-costs", "Value": "bootstrap"}]},
+        ):
+            with self.subTest(topic=topic):
+                self.responses["list-tags-for-resource"] = topic
+                self.run_playbook("playbooks/check-bootstrap.yml", succeeds=True, bootstrap_action="bootstrap")
+
+    def test_bootstrap_rejects_an_unreadable_or_foreign_topic(self):
+        self.responses["describe-vpcs"] = ["vpc-default"]
+        for topic, message in (
+            (
+                {"error": "An error occurred (AccessDenied) when calling the ListTagsForResource operation"},
+                "Check sns:ListTagsForResource access, then retry `make bootstrap`.",
+            ),
+            ({"Tags": [{"Key": "Project", "Value": "someone-else"}]}, "Check the topic's ownership"),
+        ):
+            with self.subTest(topic=topic):
+                self.responses["list-tags-for-resource"] = topic
+                output = self.run_playbook("playbooks/check-bootstrap.yml", succeeds=False, bootstrap_action="bootstrap")
+                self.assertIn(message, output)
+
     def test_unbootstrap_protects_a_session_even_without_local_files(self):
-        self.responses.update({"describe-instances": [], "describe-volumes": [], "list-schedules": [["terminate", "ENABLED"]]})
+        self.responses.update({
+            "describe-instances": [], "describe-volumes": [], "list-schedules": [["terminate", "ENABLED"]], "list-schedule-groups": [],
+        })
         output = self.run_playbook("playbooks/check-bootstrap.yml", succeeds=False, bootstrap_action="unbootstrap")
         self.assertIn("make down", output)
         self.responses["list-schedules"] = []
+        self.responses["list-schedule-groups"] = [["mahdibm-materials-session-ci", "ACTIVE"]]
+        output = self.run_playbook("playbooks/check-bootstrap.yml", succeeds=False, bootstrap_action="unbootstrap")
+        self.assertIn("mahdibm-materials-session-ci", output)
+        self.responses["list-schedule-groups"] = []
+        alarm = "arn:aws:cloudwatch:us-east-2:123456789012:alarm:mahdibm-materials-schedule-errors-ci"
+        self.responses["get-resources"] = [[alarm, None, [{"Key": "mahdibm-materials-session-costs", "Value": "ci"}]]]
+        output = self.run_playbook("playbooks/check-bootstrap.yml", succeeds=False, bootstrap_action="unbootstrap")
+        self.assertIn(alarm, output)
+        self.responses["get-resources"] = []
         self.run_playbook("playbooks/check-bootstrap.yml", succeeds=True, bootstrap_action="unbootstrap")
+
+    def test_bulk_preflight_requires_a_local_session_for_the_project_resources(self):
+        self.responses.update({
+            "describe-instances": [
+                ["i-test", "running", [{"Key": "mahdibm-materials-session-costs", "Value": "ci"}]],
+                ["i-prefixed", "running", [{"Key": "mahdibm-materials-session-costs", "Value": "session-ci"}]],
+            ],
+            "describe-volumes": [], "list-schedules": [], "list-schedule-groups": [["mahdibm-materials-session-ci", "ACTIVE"]],
+        })
+        output = self.run_playbook("playbooks/check-bootstrap.yml", succeeds=False, bootstrap_action="check-sessions", bench_known_session_names=[])
+        self.assertIn("i-test", output)
+        output = self.run_playbook("playbooks/check-bootstrap.yml", succeeds=False, bootstrap_action="check-sessions", bench_known_session_names=["ci"])
+        self.assertIn("i-prefixed", output)
+        self.run_playbook("playbooks/check-bootstrap.yml", succeeds=True, bootstrap_action="check-sessions", bench_known_session_names=["ci", "session-ci"])
+
+    def test_named_down_only_reads_the_selected_session_and_tolerates_a_missing_group(self):
+        self.responses.update({
+            "describe-instances": [], "describe-volumes": [], "list-schedules": {"error": "(ResourceNotFoundException)"},
+            "list-schedule-groups": [["mahdibm-materials-session-ci-long", "ACTIVE"]],
+        })
+        self.expected_arguments.update({
+            "describe-instances": ["Name=tag:mahdibm-materials-session-costs,Values=ci"],
+            "describe-volumes": ["Name=tag:mahdibm-materials-session-costs,Values=ci"],
+            "list-schedules": ["mahdibm-materials-session-ci"],
+            "list-schedule-groups": ["mahdibm-materials-session-ci"],
+            "get-resources": ["Key=mahdibm-materials-session-costs,Values=ci", "Key=Project,Values=mahdibm-materials"],
+        })
+        path = self.root / "session"
+        path.mkdir()
+        output = self.run_playbook("playbooks/down.yml", succeeds=True, session="ci", bench_session_dir=str(path), bench_preflight_only=True)
+        self.assertNotIn("── CLEANUP SUMMARY", output)
+        self.assertNotIn("Session cleanup complete.", output)
+        self.assertTrue(path.is_dir())
+        self.run_playbook("playbooks/down.yml", succeeds=True, session="ci", bench_session_dir=str(path))
+        self.assertFalse(path.exists())
+
+    def recorded_instance(self):
+        terraform = self.root / "terraform"
+        state = {"resources": [{
+            "mode": "managed", "type": "aws_instance", "name": "bench",
+            "instances": [{"attributes": {"id": "i-test", "arn": "arn:aws:ec2:us-east-2:123456789012:instance/i-test"}}],
+        }]}
+        terraform.write_text(f"#!/usr/bin/env bash\n[ \"$2\" = state ] && [ \"$3\" = pull ] || exit 1\nprintf '%s\\n' '{json.dumps(state)}'\n")
+        terraform.chmod(0o700)
+        tags = [
+            {"Key": "Project", "Value": "mahdibm-materials"},
+            {"Key": "mahdibm-materials-session-costs", "Value": "ci"},
+        ]
+        self.responses.update({
+            "describe-instances": {"scoped": [], "by-id": [{"InstanceId": "i-test", "Tags": tags, "State": {"Name": "running"}}]},
+            "describe-volumes": [], "list-schedules": [], "list-schedule-groups": [],
+        })
+        selected = {
+            "session": "ci", "bench_session_exists": True, "bench_preflight_only": True,
+            "bench_session_outputs": {"account_id": "123456789012", "region": "us-east-2", "session_name": "ci"},
+            "bench_session_dir": str(self.root / "session"),
+        }
+        return selected, tags
+
+    def test_down_waits_for_termination_before_destroying_the_schedule(self):
+        selected, _ = self.recorded_instance()
+        self.run_playbook("playbooks/down.yml", succeeds=True, **selected)
+        selected["bench_preflight_only"] = False
+        self.responses["terminate-instances"] = {}
+        self.responses["wait"] = {"error": "Waiter timed out"}
+        self.expected_arguments.update({
+            "terminate-instances": ["--instance-ids", "i-test", "--region", "us-east-2", "--profile", "mahdibm-materials"],
+            "wait": ["instance-terminated", "--instance-ids", "i-test", "--region", "us-east-2", "--profile", "mahdibm-materials"],
+        })
+        output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
+        self.assertIn("Waiter timed out", output)
+        self.assertIn("Cleanup stopped before removing the schedules", output)
+        self.assertNotIn("Terraform failed to destroy", output)
+        self.responses["wait"] = {}
+        output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
+        self.assertLess(output.index("Wait for EC2 to confirm termination"), output.index("Terraform failed to destroy"))
+        self.responses["describe-instances"]["by-id"][0]["State"]["Name"] = "terminated"
+        output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
+        self.assertNotIn("Request termination", output)
+        self.assertIn("Terraform failed to destroy", output)
+
+    def test_down_compares_the_recorded_instance_id_with_its_live_tags(self):
+        selected, tags = self.recorded_instance()
+        tags[1]["Value"] = "session-ci"
+        output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
+        self.assertIn("AWS ownership does not match this session for i-test", output)
+        tags[1]["Value"] = "ci"
+        self.responses["describe-instances"]["by-id"][0]["BlockDeviceMappings"] = [
+            {"Ebs": {"VolumeId": "vol-foreign", "DeleteOnTermination": True}},
+        ]
+        output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
+        self.assertIn("AWS ownership does not match this session for i-test", output)
+
+    def test_unbootstrap_requires_the_account_and_region_in_its_saved_state(self):
+        bootstrap = self.root / "bootstrap"
+        bootstrap.mkdir()
+        state = {"resources": [
+            {"mode": "data", "type": "aws_caller_identity", "name": "current", "instances": [{"attributes": {"account_id": "123456789012"}}]},
+            {"mode": "data", "type": "aws_region", "name": "current", "instances": [{"attributes": {"region": "us-west-2"}}]},
+            {"mode": "managed", "type": "aws_sns_topic", "name": "alerts", "instances": [{"attributes": {}}]},
+        ]}
+        (bootstrap / "terraform.tfstate").write_text(json.dumps(state))
+        output = self.run_playbook("playbooks/check-bootstrap.yml", succeeds=False, bootstrap_action="unbootstrap")
+        self.assertIn("in us-west-2", output)
+
+    def test_new_session_rejects_existing_alerts_even_with_no_tags(self):
+        playbook = self.root / "name.yml"
+        playbook.write_text(
+            "- hosts: localhost\n  gather_facts: false\n  tasks:\n"
+            f"    - ansible.builtin.import_tasks: {ANSIBLE}/tasks/check-session-name.yml\n"
+        )
+        self.responses.update({
+            "describe-instances": [], "describe-volumes": [], "list-schedules": [], "list-schedule-groups": [],
+            "describe-alarms": [], "describe-rule": {"error": "(ResourceNotFoundException)"},
+        })
+        self.expected_arguments.update({
+            "describe-alarms": ["mahdibm-materials-schedule-errors-test"],
+            "describe-rule": ["mahdibm-materials-spot-session-test"],
+        })
+        variables = {"session": "test", "bench_region": "us-east-2"}
+        self.run_playbook(playbook, succeeds=True, up_market="spot", **variables)
+        self.responses["describe-rule"] = "mahdibm-materials-spot-session-test"
+        output = self.run_playbook(playbook, succeeds=False, up_market="spot", **variables)
+        self.assertIn("choose a different `--name`", output)
+        self.responses["describe-alarms"] = ["mahdibm-materials-schedule-errors-test"]
+        output = self.run_playbook(playbook, succeeds=False, up_market="on-demand", **variables)
+        self.assertIn("choose a different `--name`", output)
 
     def test_unconfirmed_termination_blocks_setup_but_allows_status(self):
         playbook = self.root / "schedule.yml"
@@ -118,21 +353,27 @@ class PreflightTests(unittest.TestCase):
             f"    - ansible.builtin.import_tasks: {ANSIBLE}/tasks/check-termination-schedule.yml\n"
         )
         self.responses["get-schedule"] = {"error": "ResourceNotFoundException"}
-        output = self.run_playbook(playbook, succeeds=False)
+        output = self.run_playbook(playbook, succeeds=False, bench_region="us-east-2")
         self.assertIn("AWS termination is unconfirmed", output)
-        self.run_playbook(playbook, succeeds=True, schedule_required=False)
+        self.run_playbook(playbook, succeeds=True, bench_region="us-east-2", schedule_required=False)
 
-    def test_only_the_configured_email_counts(self):
+    def test_new_launch_requires_the_current_policy_and_configured_email(self):
         topic = "arn:aws:sns:us-east-2:123456789012:mahdibm-materials-alerts"
         rule = "arn:aws:events:us-east-2:123456789012:rule/mahdibm-materials-spot-interruptions"
+        alarm = "arn:aws:cloudwatch:us-east-2:123456789012:alarm:mahdibm-materials-schedule-errors"
         policy = {"Statement": [{
             "Sid": "SpotInterruptions", "Effect": "Allow", "Action": "SNS:Publish",
             "Principal": {"Service": "events.amazonaws.com"}, "Resource": topic,
-            "Condition": {"ArnEquals": {"aws:SourceArn": rule}},
+            "Condition": {"ArnLike": {"aws:SourceArn": [rule, rule.replace("interruptions", "session-*")]}},
+        }, {
+            "Sid": "CloudWatchAlarms", "Effect": "Allow", "Action": "SNS:Publish",
+            "Principal": {"Service": "cloudwatch.amazonaws.com"}, "Resource": topic,
+            "Condition": {"ArnLike": {"aws:SourceArn": [alarm, alarm + "-*"]}, "StringEquals": {"aws:SourceAccount": "123456789012"}},
         }]}
-        self.responses["get-topic-attributes"] = {"Attributes": {"Policy": json.dumps(policy), "SubscriptionsConfirmed": "1"}}
         self.responses["list-subscriptions-by-topic"] = ["other@example.org"]
         (self.root / "bootstrap").mkdir()
+        policy_id = (ANSIBLE.parent / "terraform/bootstrap/policy-id.txt").read_text().strip()
+        (self.root / "bootstrap/policy-id.txt").write_text(policy_id + "\n")
         (self.root / "bootstrap/terraform.tfvars.json").write_text('{"alerts_email": "alerts@example.org"}')
         playbook = self.root / "confirm.yml"
         playbook.write_text(
@@ -140,6 +381,14 @@ class PreflightTests(unittest.TestCase):
             f"    - ansible.builtin.import_tasks: {ANSIBLE}/tasks/ensure-bootstrapped.yml\n"
         )
         account = dict(bench_account_id="123456789012", bench_region="us-east-2")
+        self.responses["get-topic-attributes"] = {"error": "(NotFound)"}
+        output = self.run_playbook(playbook, succeeds=False, **account)
+        self.assertEqual(output.count("Run `make bootstrap`"), 1, output)
+        self.responses["get-topic-attributes"] = {"Attributes": {"Policy": json.dumps(policy), "SubscriptionsConfirmed": "1"}}
+        output = self.run_playbook(playbook, succeeds=False, **account)
+        self.assertIn("Run `make bootstrap`", output)
+        policy["Id"] = policy_id
+        self.responses["get-topic-attributes"]["Attributes"]["Policy"] = json.dumps(policy)
         output = self.run_playbook(playbook, succeeds=False, **account)
         self.assertIn("Subscription Confirmation", output)
         self.assertNotIn("other@example.org", output)
@@ -164,6 +413,11 @@ class PreflightTests(unittest.TestCase):
 
     def test_quota_suggestions_use_open_requests_for_each_market(self):
         self.responses.update({
+            "describe-instances": [
+                {"state": "running", "type": "c8g.large", "market": "spot", "cores": 2, "threads": 1},
+                {"state": "pending", "type": "x2idn.32xlarge", "market": "spot", "cores": 64, "threads": 2},
+                {"state": "running", "type": "u7i-6tb.112xlarge", "market": None, "cores": 224, "threads": 2},
+            ],
             "get-service-quota": "0",
             "get-role": "role",
             "list-requested-service-quota-change-history-by-quota": {
@@ -177,9 +431,12 @@ class PreflightTests(unittest.TestCase):
             },
         })
         output = self.run_playbook("playbooks/check-quota.yml", succeeds=True)
+        self.assertIn("These quotas don't cover the few non-Standard groups such as X and U.", output)
         self.assertIn("Spot Instances: 0 vCPUs", output)
         self.assertIn("On-Demand Instances: 0 vCPUs", output)
-        self.assertIn("Spot Instance quota is zero", output)
+        self.assertIn("This project uses 2 vCPUs", output)
+        self.assertIn("This project uses 0 vCPUs", output)
+        self.assertIn("Standard Spot Instance quota is zero", output)
         self.assertIn("request for 96 vCPUs. After approval, request 192", output)
         self.assertIn("request for 192 vCPUs. After approval, request 384", output)
         self.assertIn("--quota-code L-34B43A08 --desired-value 192 ", output)
@@ -203,20 +460,30 @@ class PreflightTests(unittest.TestCase):
             {"error": "An error occurred (ResourceNotFound) when calling the ListTagsForResource operation"},
             succeeds=True, role={"error": "NoSuchEntity"},
         )
+        self.assertIn("These quotas don't cover the few non-Standard groups such as X and U.", output)
         self.assertIn(
             "make aws ARGS='sns create-topic --name mahdibm-materials-alerts --tags "
             "Key=Project,Value=mahdibm-materials Key=ManagedBy,Value=terraform "
-            "Key=mahdibm-materials-costs,Value=bootstrap --region us-east-2'",
+            "Key=mahdibm-materials-costs,Value=bootstrap Key=mahdibm-materials-session-costs,Value=bootstrap --region us-east-2'",
             output,
         )
         self.assertEqual(output.count("--desired-value 96 "), 2, output)
         self.assertIn("We recommend Spot Instances for these benchmarks because they usually cost less.", output)
         self.assertIn("iam create-service-linked-role --aws-service-name spot.amazonaws.com", output)
-        self.assertIn("let `make bootstrap` create the topic later", output)
+        self.assertNotRegex(output, r"(?i)\boptional\b|let `make bootstrap`")
+        headings = (
+            "── CURRENT EC2 vCPU QUOTAS · us-east-2",
+            "── SPOT INSTANCE ACCESS",
+            "── IF THESE LIMITS ARE TOO LOW",
+            "── COST ALLOCATION TAGS",
+        )
+        displayed = tuple(line for line in output.splitlines() if line.startswith("── "))
+        self.assertEqual(displayed, tuple(f"{heading} ".ljust(60, "─") for heading in headings), output)
 
     def test_prepare_recognizes_the_tagged_topic(self):
         tags = [
             {"Key": "mahdibm-materials-costs", "Value": "bootstrap"},
+            {"Key": "mahdibm-materials-session-costs", "Value": "bootstrap"},
             {"Key": "ManagedBy", "Value": "terraform"},
             {"Key": "Project", "Value": "mahdibm-materials"},
         ]
@@ -226,6 +493,20 @@ class PreflightTests(unittest.TestCase):
         self.assertIn("Spot Instances are enabled for this setup.", output)
         self.assertIn("Waiting for AWS.", output)
         self.assertIn("run `make prepare-for-bootstrap` again", output)
+        output = self.run_prepare(
+            {"Tags": [tag for tag in tags if tag["Key"] != "mahdibm-materials-session-costs"]},
+            succeeds=True,
+            billing={"CostAllocationTags": [{"TagKey": "mahdibm-materials-costs", "Status": "Active"}]},
+        )
+        self.assertEqual(output.count("── COST ALLOCATION TAGS"), 1, output)
+        self.assertIn("mahdibm-materials-costs · Active. No action needed.", output)
+        self.assertIn(
+            "make aws ARGS='sns tag-resource --resource-arn arn:aws:sns:us-east-2:123456789012:mahdibm-materials-alerts "
+            "--tags Key=mahdibm-materials-session-costs,Value=bootstrap --region us-east-2'",
+            output,
+        )
+        self.assertNotIn("sns create-topic", output)
+        self.assertNotRegex(output, r"(?i)\boptional\b|let `make bootstrap`")
 
     def test_prepare_never_suggests_creating_an_unreadable_or_foreign_topic(self):
         for topic in (
@@ -240,11 +521,14 @@ class PreflightTests(unittest.TestCase):
     def test_prepare_skips_topic_creation_when_billing_knows_the_key(self):
         missing = {"error": "An error occurred (ResourceNotFound) when calling the ListTagsForResource operation"}
         for status, advice in (
-            ("Active", "Cost tag ready. No action needed."),
-            ("Inactive", "Cost tag inactive. `make bootstrap` will request activation"),
+            ("Active", "Active. No action needed."),
+            ("Inactive", "Inactive. Run `make bootstrap` to activate it."),
         ):
             with self.subTest(status=status):
-                billing = {"CostAllocationTags": [{"TagKey": "mahdibm-materials-costs", "Status": status}]}
+                billing = {"CostAllocationTags": [
+                    {"TagKey": "mahdibm-materials-costs", "Status": status},
+                    {"TagKey": "mahdibm-materials-session-costs", "Status": status},
+                ]}
                 output = self.run_prepare(missing, succeeds=True, billing=billing)
                 self.assertIn(advice, output)
                 self.assertNotIn("sns create-topic", output)

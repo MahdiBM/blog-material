@@ -1,3 +1,4 @@
 .session/
+.sessions/
 .terraform/
 **/__pycache__/

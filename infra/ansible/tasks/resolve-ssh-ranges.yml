@@ -16,8 +16,8 @@
 
           To your IPv4 address, the setup will ask AWS's {{ 'https://checkip.amazonaws.com' | bench_color('value') }}.
 
-          You can pass {{ '--ssh-ip self-ip' | bench_color('value') }} in ARGS to {{ '`make up`' | bench_color('command') }} to skip this question or
-          {{ '--ssh-ip <cidr>[,<cidr>]' | bench_color('value') }} to also skip the lookup.
+          You can pass {{ '--ssh-ip self-ip' | bench_color('command') }} in ARGS to {{ '`make up`' | bench_color('command') }} to skip this question or
+          {{ '--ssh-ip <cidr>[,<cidr>]' | bench_color('command') }} to also skip the lookup.
 
           Opening SSH to everyone is also possible (via {{ '--ssh-ip 0.0.0.0/0' | bench_color('error') }}) but is discouraged.
 

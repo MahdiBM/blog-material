@@ -13,21 +13,9 @@
           ansible.builtin.import_tasks: ../tasks/read-aws-profile.yml
 
         - name: Describe the instance types in the region
-          ansible.builtin.command:
-            argv:
-              - aws
-              - ec2
-              - describe-instance-types
-              - --profile
-              - "{{ bench_aws_profile }}"
-              - --query
-              - >-
-                InstanceTypes[].{type: InstanceType, architectures: ProcessorInfo.SupportedArchitectures,
-                vcpus: VCpuInfo.DefaultVCpus, memory: MemoryInfo.SizeInMiB, metal: BareMetal, spot: contains(SupportedUsageClasses, 'spot')}
-              - --output
-              - json
-          register: machines_descriptions
-          changed_when: false
+          ansible.builtin.import_tasks: ../tasks/read-instance-types.yml
+          vars:
+            instance_types: []
 
         - name: Read the instance type offerings and default subnets
           ansible.builtin.import_tasks: ../tasks/read-machine-offerings.yml
@@ -35,37 +23,21 @@
             machine_offerings_instance_type: ""
 
         - name: Read Linux Spot prices
-          ansible.builtin.command:
-            argv:
-              - aws
-              - ec2
-              - describe-spot-price-history
-              - --profile
-              - "{{ bench_aws_profile }}"
-              - --product-descriptions
-              - Linux/UNIX
-              - Linux/UNIX (Amazon VPC)
-              - --start-time
-              - "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
-              - --query
-              - "SpotPriceHistory[].{type: InstanceType, zone: AvailabilityZone, price: SpotPrice}"
-              - --output
-              - json
-          register: machines_spot_result
-          changed_when: false
-          failed_when: false
+          ansible.builtin.import_tasks: ../tasks/read-spot-prices.yml
+          vars:
+            spot_price_types: []
 
         - name: Fetch the region's Linux On-Demand prices and CPU names
           ansible.builtin.import_tasks: ../tasks/read-on-demand-prices.yml
           vars:
-            pricing_instance_type: ""
+            instance_types: []
 
     - name: Report a failed Spot price lookup
       ansible.builtin.debug:
         msg: |-
           WARNING: Could not load Spot prices. You can still compare On-Demand prices below or try again later.
-          {{ machines_spot_result.stderr | trim }}
-      when: machines_spot_result.rc != 0
+          {{ bench_spot_prices.stderr | trim }}
+      when: bench_spot_prices.rc != 0
 
     - name: Show matching instance types by lowest Spot price
       ansible.builtin.debug:
@@ -73,11 +45,10 @@
           {{ machines_descriptions.stdout | benchmark_machines(bench_offer_zones, machines_spot,
              pricing_result.stdout, bench_region, machines_options) }}
       vars:
-        machines_spot: "{{ machines_spot_result.stdout if machines_spot_result.rc == 0 else '[]' }}"
+        machines_spot: "{{ bench_spot_prices.stdout if bench_spot_prices.rc == 0 else '[]' }}"
         machines_options:
-          palette: >-
-            {{ (lookup('ansible.builtin.env', 'MACHINES_COLOR') == 'true')
-               | bench_palette(lookup('ansible.builtin.env', 'MACHINES_BACKGROUND')) }}
+          table_heading: "{{ 'INSTANCE TYPES' | bench_heading }}"
+          palette: "{{ none | bench_palette }}"
           min_gen: "{{ lookup('ansible.builtin.env', 'MACHINES_MIN_GEN') }}"
           max_gen: "{{ lookup('ansible.builtin.env', 'MACHINES_MAX_GEN') }}"
           min_cpu: "{{ lookup('ansible.builtin.env', 'MACHINES_MIN_CPU') }}"

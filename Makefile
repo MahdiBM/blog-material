@@ -6,13 +6,10 @@ ARGS ?=
 ansible_directory := infra/ansible
 terraform_directory := infra/terraform
 bootstrap_directory := $(terraform_directory)/bootstrap
-bootstrap_variables_file := $(bootstrap_directory)/terraform.tfvars.json
 terraform_cache_directory := $(CURDIR)/infra/.terraform
 session_check_data_directory := $(terraform_cache_directory)/check/session
 bootstrap_check_data_directory := $(terraform_cache_directory)/check/bootstrap
 tflint_config := $(CURDIR)/$(terraform_directory)/.tflint.hcl
-session_directory := $(CURDIR)/infra/.session
-ssh_config := $(session_directory)/ssh_config
 collections_stamp := $(ansible_directory)/.ansible/collections/.installed
 session_stamp := $(terraform_directory)/.terraform/.initialized
 aws_profile := mahdibm-materials
@@ -21,12 +18,11 @@ aws = mise x -- aws $(1) --profile $(aws_profile)
 terraform := mise x -- terraform
 tflint := mise x -- tflint
 uv := mise x -- uv --directory $(ansible_directory)
-ansible_playbook := $(uv) run --locked ansible-playbook
 
 export ANSIBLE_EXECUTABLE := $(shell command -v bash)
 export TF_PLUGIN_CACHE_DIR := $(terraform_cache_directory)/plugin-cache
 export MISE_ACTIVATE_AGGRESSIVE := 1
-unexport AWS_REGION AWS_DEFAULT_REGION
+unexport AWS_REGION AWS_DEFAULT_REGION TF_WORKSPACE
 
 .PHONY: help install aws prepare-for-bootstrap check-quota list-machines bootstrap unbootstrap up extend sync ssh status down check check-terraform check-ansible
 .PHONY: ansible-dependencies session-init plugin-cache list-machine-prices
@@ -43,23 +39,30 @@ help:
 		'make install' 'install the pinned tools with mise' \
 		'make aws ARGS="..."' 'run the AWS CLI through mise with the $(aws_profile) profile' \
 		"make aws ARGS='login'" 'sign in to AWS with the $(aws_profile) profile' \
-		'make prepare-for-bootstrap' 'print AWS commands for quotas, access to Spot Instances and the cost tag' \
-		'make check-quota' 'show vCPU quotas, request history and access to Spot Instances' \
+		'make prepare-for-bootstrap' 'print AWS commands for Standard quotas, access to Spot Instances and cost tags' \
+		'make check-quota' 'show Standard vCPU quotas, request history and access to Spot Instances' \
 		'make list-machines' 'compare EC2 instance types and prices (see `make list-machines ARGS=--help`)' \
 		'make bootstrap' 'alerts and budget, once per account (infra/README.md)' \
-		'make unbootstrap' 'remove the once-per-account setup after `make down`' \
-		"make up ARGS='--type <type>'" 'create, set up and sync a benchmark instance (a Spot Instance by default)' \
-		'    --hours <1-12> --market <name>' 'choose the session length and market (spot or on-demand)' \
-		'    --zone <zone> --ssh-ip <ranges>' 'choose a zone and allow SSH from self-ip or comma-separated CIDRs' \
-		'    --harden | --no-harden' 'apply OS and SSH hardening or skip it (default)' \
-		'make up' 'resume setup of the existing instance, optionally with a new --ssh-ip' \
-		"make extend ARGS='--additional-hours <n>'" 'show costs and move the deadline n hours later, at most 12 h left' \
-		'make sync' 'copy the checkout again, uncommitted changes included' \
-		'make ssh' 'a shell in ~/mahdibm-materials on the instance' \
-		'make status' 'type, state, estimated and maximum session cost and time left' \
-		'make down' 'destroy the instance, then check by tag that nothing is left' \
+		'make unbootstrap' 'remove the once-per-account setup after removing all sessions' \
+		"make up ARGS='-n <name> -t <type>'" 'create, set up and sync a new instance (Spot by default)' \
+		"make up ARGS='-n <name>'" 'resume setup of an existing session' \
+		'    -n, --name <name>' 'choose a session name, also used as the instance hostname' \
+		'    -t, --type <type>' 'launch a new instance, omit to resume' \
+		'    -H, --hours <1-12>' 'set the session length in hours (default 2)' \
+		'    -m, --market <name>' 'choose spot (default) or on-demand' \
+		'    -z, --zone <zone>' 'choose an availability zone' \
+		'    -s, --ssh-ip <ranges>' 'allow SSH from self-ip or comma-separated CIDRs' \
+		'    -S, --harden | --no-harden' 'apply OS and SSH hardening or skip it (default)' \
+		"make extend ARGS='-n <name> -H <hours>'" 'show costs and extend an existing session' \
+		'    -H, --additional-hours <hours>' 'add whole hours, up to 12 h remaining' \
+		"make sync ARGS='-n <name>'" 'copy the checkout again, uncommitted changes included' \
+		"make ssh ARGS='-n <name>'" 'open a shell in ~/mahdibm-materials on the instance' \
+		'make status' 'list all sessions and their combined hourly costs' \
+		"make status ARGS='-n <name>'" 'show one session, its total estimated and maximum cost and time left' \
+		"make down ARGS='-n <name>'" 'remove one session and verify cleanup' \
+		'make down ARGS=--all-sessions' 'verify and remove all sessions in this checkout' \
 		'make check' 'lint and test Terraform and Ansible' \
-		'make <target> ARGS="..."' 'pass extra arguments to the command (ssh uses -- before a remote command)'
+		'make <target> ARGS="..."' 'put Ansible or Terraform options after -- (ssh uses -- before a remote command)'
 
 plugin-cache:
 	@mkdir -p "$(TF_PLUGIN_CACHE_DIR)"
@@ -83,57 +86,24 @@ install:
 aws:
 	@$(call aws,$(ARGS))
 
-up extend sync status down: export BENCH_MAKE_TARGET = $@
-up extend sync status down: export BENCH_MAKE_OVERRIDES := $(MAKEOVERRIDES)
-
-prepare-for-bootstrap check-quota: ansible-dependencies
-	@$(ansible_playbook) -i inventory/benchmark.yml playbooks/$@.yml $(ARGS)
-
 list-machines:
 	@./infra/list-machines.sh $(ARGS)
 
-list-machine-prices: ansible-dependencies
-	@$(ansible_playbook) -i inventory/benchmark.yml playbooks/machines.yml $(ARGS)
-
-bootstrap unbootstrap: plugin-cache ansible-dependencies
-	@if test "$@" = unbootstrap && test -e "$(session_directory)"; then $(print_error) "$${red}A session exists.$$reset Run $$cyan\`make down\`$$reset first."; exit 1; fi
-	@test -f "$(bootstrap_variables_file)" || { $(print_error) "Copy $(bootstrap_directory)/terraform.tfvars.example.json to $${cyan}$(bootstrap_variables_file)$$reset and fill it in first."; exit 1; }
-	@$(ansible_playbook) -i inventory/benchmark.yml playbooks/check-bootstrap.yml -e bootstrap_action=$@
-	$(terraform) -chdir=$(bootstrap_directory) init -input=false -lockfile=readonly
-	$(terraform) -chdir=$(bootstrap_directory) $(if $(filter unbootstrap,$@),destroy,apply) $(ARGS)
+session_commands := up extend sync ssh status down
+playbook_commands := prepare-for-bootstrap check-quota list-machine-prices
 
 legacy_session_options := TYPE HOURS MARKET ZONE SSH_IP HARDEN ADDITIONAL_HOURS
+ifneq ($(filter up extend,$(MAKECMDGOALS)),)
 ifneq ($(filter command,$(foreach option,$(legacy_session_options),$(origin $(option)))),)
-up extend:
-	$(error Pass session options in ARGS. `make $@ ARGS=--help` shows the available options)
-else
-up extend: $(if $(filter -h --help,$(firstword $(ARGS))),,ansible-dependencies session-init)
-	@$(uv) run --locked python session.py $@ $(ARGS)
+$(error Pass session options in ARGS. `make help` shows the available options)
+endif
 endif
 
-sync: ansible-dependencies session-init
-	@$(ansible_playbook) playbooks/sync.yml $(ARGS)
-
-status: ansible-dependencies session-init
-	@$(ansible_playbook) playbooks/status.yml $(ARGS)
-
-down: ansible-dependencies session-init
-	@$(ansible_playbook) playbooks/down.yml $(ARGS)
-
-ssh:
-	@test -f "$(ssh_config)" || { $(print_error) "$${red}Missing SSH configuration in this checkout.$$reset Run $$cyan\`make status\`$$reset to check for a session."; exit 1; }
-	@set -- $(ARGS); \
-	options=(); \
-	while (( $$# )); do \
-		if [[ $$1 == -- ]]; then shift; break; fi; \
-		options+=("$$1"); \
-		shift; \
-	done; \
-	ssh -F "$(ssh_config)" "$${options[@]}" bench "$$@" || { \
-		status=$$?; \
-		if [[ $$status == 255 ]]; then $(print_error) "Check $$cyan\`make status\`$$reset. If the local IP changed, run $$cyan\`make up ARGS='--ssh-ip self-ip'\`$$reset."; fi; \
-		exit "$$status"; \
-	}
+$(session_commands): export BENCH_MAKE_TARGET = $@
+$(session_commands): export BENCH_MAKE_OVERRIDES := $(MAKEOVERRIDES)
+$(session_commands) $(playbook_commands) bootstrap unbootstrap: export BENCH_MAKE := $(MAKE)
+$(session_commands) $(playbook_commands) bootstrap unbootstrap:
+	@$(uv) run --no-project python -B session.py $@ $(ARGS)
 
 check: check-terraform check-ansible
 
@@ -142,7 +112,8 @@ check-terraform: plugin-cache
 	$(tflint) --init --config=$(tflint_config)
 	TF_DATA_DIR=$(session_check_data_directory) $(terraform) -chdir=$(terraform_directory) init -backend=false -input=false -lockfile=readonly
 	TF_DATA_DIR=$(session_check_data_directory) $(terraform) -chdir=$(terraform_directory) validate -no-color
-	TF_DATA_DIR=$(session_check_data_directory) $(terraform) -chdir=$(terraform_directory) test -no-color
+	TF_WORKSPACE=default TF_DATA_DIR=$(session_check_data_directory) $(terraform) -chdir=$(terraform_directory) test -no-color
+	TF_WORKSPACE=arm.1-west TF_DATA_DIR=$(session_check_data_directory) $(terraform) -chdir=$(terraform_directory) test -no-color
 	TF_DATA_DIR=$(session_check_data_directory) $(tflint) --no-color --chdir=$(terraform_directory) --config=$(tflint_config) $(ARGS)
 	TF_DATA_DIR=$(bootstrap_check_data_directory) $(terraform) -chdir=$(bootstrap_directory) init -backend=false -input=false -lockfile=readonly
 	TF_DATA_DIR=$(bootstrap_check_data_directory) $(terraform) -chdir=$(bootstrap_directory) validate -no-color

@@ -10,7 +10,7 @@
       {% endif %}
       Maximum {{ cost_maximum }} at {{ cost_on_demand }}/h (On-Demand price)
     bench_cost_summary: |-
-      {{ ('── TOTAL SESSION COST · ' ~ cost_session.hours ~ ' h · instance only ────────────────') | bench_color('value') }}
+      {{ ('TOTAL SESSION COST · ' ~ cost_session.hours ~ ' h · instance only') | bench_heading }}
       {% if price_available %}
         Estimated     {{ cost_estimate | bench_color('price') }}   at {{ cost_rate }}/h ({{ rate_label }})
       {% else %}

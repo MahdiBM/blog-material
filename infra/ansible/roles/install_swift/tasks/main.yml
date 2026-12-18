@@ -14,11 +14,13 @@
     install_swift__env:
       SWIFTLY_HOME_DIR: "{{ install_swift__swiftly_home_dir }}"
       SWIFTLY_BIN_DIR: "{{ install_swift__swiftly_bin_dir }}"
+      SWIFTLY_TOOLCHAINS_DIR: "{{ install_swift__swiftly_home_dir }}/toolchains"
       PATH: "{{ install_swift__swiftly_bin_dir }}:{{ ansible_facts['env']['PATH'] }}"
     install_swift__post_install_dir: "{{ install_swift__swiftly_home_dir }}/post-install"
 
 - name: Check if Swiftly exists
   ansible.builtin.command: "{{ install_swift__swiftly_bin_dir }}/swiftly --version"
+  environment: "{{ install_swift__env }}"
   register: install_swift__swiftly_check
   changed_when: false
   failed_when: false
@@ -69,7 +71,7 @@
       ansible.builtin.command: >-
         /tmp/swiftly-{{ install_swift__uname_m }}/swiftly init
         --assume-yes --no-modify-profile --skip-install --quiet-shell-followup
-      environment: "{{ install_swift__env }}"
+      environment: "{{ install_swift__env | combine({'SHELL': '/bin/bash'}) }}"
       changed_when: true
 
     - name: Clean up Swiftly archive
@@ -82,6 +84,36 @@
         path: /tmp/swiftly-{{ install_swift__uname_m }}
         state: absent
 
+- name: Restore a missing Swiftly bash environment
+  ansible.builtin.copy:
+    dest: "{{ install_swift__swiftly_home_dir }}/env.sh"
+    force: false
+    mode: "0644"
+    content: |
+      export SWIFTLY_HOME_DIR={{ install_swift__env.SWIFTLY_HOME_DIR | quote }}
+      export SWIFTLY_BIN_DIR={{ install_swift__env.SWIFTLY_BIN_DIR | quote }}
+      export SWIFTLY_TOOLCHAINS_DIR={{ install_swift__env.SWIFTLY_TOOLCHAINS_DIR | quote }}
+      PATH="${PATH//:$SWIFTLY_BIN_DIR/}"
+      PATH="${PATH/#$SWIFTLY_BIN_DIR:/}"
+      export PATH="$SWIFTLY_BIN_DIR:$PATH"
+  become: true
+  become_user: "{{ install_swift__user }}"
+
+- name: Verify the Swiftly bash environment
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      unset SWIFTLY_HOME_DIR SWIFTLY_BIN_DIR SWIFTLY_TOOLCHAINS_DIR
+      . {{ (install_swift__swiftly_home_dir ~ '/env.sh') | quote }}
+      test "$SWIFTLY_HOME_DIR" = {{ install_swift__env.SWIFTLY_HOME_DIR | quote }}
+      test "$SWIFTLY_BIN_DIR" = {{ install_swift__env.SWIFTLY_BIN_DIR | quote }}
+      test "$SWIFTLY_TOOLCHAINS_DIR" = {{ install_swift__env.SWIFTLY_TOOLCHAINS_DIR | quote }}
+      test "$(command -v swiftly)" = "$SWIFTLY_BIN_DIR/swiftly"
+    executable: /bin/bash
+  changed_when: false
+  become: true
+  become_user: "{{ install_swift__user }}"
+
 - name: Validate the requested Swift toolchain set
   ansible.builtin.assert:
     that:
@@ -91,14 +123,6 @@
       Swift setup stopped. Include '{{ install_swift__default_toolchain }}' in install_swift__toolchains
       or choose a default from the requested toolchains, then retry `{{ 'up' | bench_command }}`.
     quiet: true
-
-- name: Create the directory for swiftly's post-install scripts
-  ansible.builtin.file:
-    path: "{{ install_swift__post_install_dir }}"
-    state: directory
-    mode: "u=rwx,g=,o="
-  become: true
-  become_user: "{{ install_swift__user }}"
 
 - name: Check available memory for Swift toolchain downloads
   ansible.builtin.command: awk '/^MemAvailable:/ { print $2 }' /proc/meminfo
@@ -112,76 +136,17 @@
   changed_when: false
   check_mode: false
 
-- name: Install the requested Swift toolchains
-  ansible.builtin.command: >-
-    {{ install_swift__swiftly_bin_dir }}/swiftly install {{ __item }}
-    --post-install-file {{ install_swift__post_install_dir }}/{{ __item }}.sh
-  environment: "{{ install_swift__env | combine({'TMPDIR': install_swift__tmpdir}) }}"
-  loop: "{{ install_swift__toolchains }}"
-  loop_control:
-    loop_var: __item
-  register: install_swift__install
-  vars:
+- name: Select a temporary directory for Swift toolchain downloads
+  ansible.builtin.set_fact:
     install_swift__tmpdir: >-
       {{ '/tmp' if install_swift__available_memory_kib.stdout | int >= install_swift__min_available_memory_mib * 1024
          and install_swift__tmp_free_kib.stdout_lines | last | int >= install_swift__min_tmp_space_mib * 1024
          else install_swift__swiftly_home_dir }}
-    ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Installing' | bench_color('progress') }} the Swift toolchains…"
-  changed_when: install_swift__install.stdout is search('installed successfully')
-  become: true
-  become_user: "{{ install_swift__user }}"
 
-- name: Find swiftly's post-install scripts
-  ansible.builtin.find:
-    paths: "{{ install_swift__post_install_dir }}"
-    patterns: "*.sh"
-  register: install_swift__post_install_files
-  become: true
-  become_user: "{{ install_swift__user }}"
-
-- name: Read swiftly's post-install scripts
-  ansible.builtin.slurp:
-    src: "{{ __file.path }}"
-  loop: "{{ install_swift__post_install_files.files }}"
-  loop_control:
-    loop_var: __file
-    label: "{{ __file.path }}"
-  register: install_swift__post_install_scripts
-  become: true
-  become_user: "{{ install_swift__user }}"
-
-- name: Require only package installs in swiftly's post-install scripts
-  ansible.builtin.assert:
-    that:
-      - __script.content | b64decode | trim is match('^apt-get -y install( [a-z0-9][a-z0-9.+-]*)+$')
-    fail_msg: |-
-      Swift setup stopped because the post-install script doesn't match the expected package install.
-      Review {{ __script.source }} on the instance before retrying `{{ 'up' | bench_command }}`.
-      {{ __script.content | b64decode }}
-    quiet: true
-  loop: "{{ install_swift__post_install_scripts.results }}"
-  loop_control:
-    loop_var: __script
-    label: "{{ __script.source }}"
-
-- name: Install the toolchains' system dependencies
-  ansible.builtin.apt:
-    name: >-
-      {{ install_swift__post_install_scripts.results
-         | map(attribute='content') | map('b64decode') | map('trim')
-         | map('regex_replace', '^apt-get -y install ', '') | map('split', ' ')
-         | flatten | unique | list }}
-    state: present
-  when: install_swift__post_install_scripts.results | length > 0
-  become: true
-  become_user: root
-
-- name: Remove swiftly's post-install scripts
-  ansible.builtin.file:
-    path: "{{ install_swift__post_install_dir }}"
-    state: absent
-  become: true
-  become_user: "{{ install_swift__user }}"
+- name: Install and prepare the requested Swift toolchains
+  ansible.builtin.include_tasks: install-toolchains.yml
+  vars:
+    install_swift__install_targets: "{{ install_swift__toolchains }}"
 
 - name: List the installed Swift toolchains
   ansible.builtin.command: "{{ install_swift__swiftly_bin_dir }}/swiftly list --format json"
@@ -194,65 +159,66 @@
 - name: Record the installed Swift toolchains
   ansible.builtin.set_fact:
     install_swift__installed: "{{ (install_swift__list.stdout | from_json).toolchains }}"
+    install_swift__resolved: {}
 
-- name: Select the newest installed toolchain per requested selector
+- name: Resolve the requested Swift toolchain selectors
   ansible.builtin.set_fact:
-    install_swift__keep: >-
-      {{
-        install_swift__keep | default([])
-        + ([(install_swift__matches | sort(attribute=install_swift__sort_attr) | last).version.name]
-           if install_swift__matches | length > 0 else [])
-      }}
+    install_swift__resolved: >-
+      {{ install_swift__resolved
+         | combine({__item: (install_swift__matches | sort(attribute=install_swift__sort_attr) | last).version.name}) }}
   vars:
-    install_swift__branch: "{{ __item | regex_replace('-snapshot$', '') }}"
-    install_swift__sort_attr: "{{ 'version.date' if __item is match('.*-snapshot$') else 'version.patch' }}"
+    install_swift__snapshot: "{{ __item is search('-snapshot(-|$)') }}"
+    install_swift__sort_attr: "{{ 'version.date' if install_swift__snapshot else 'version.patch' }}"
+    install_swift__selector: >-
+      {{ __item | replace('-snapshot', '.x-snapshot')
+         if __item is match('^[0-9]+[.][0-9]+-snapshot') and __item.split('-')[0] is version('6.4', '>=')
+         else __item }}
     install_swift__matches: >-
       {{
         install_swift__installed
-        | selectattr('version.type', 'equalto', 'snapshot' if __item is match('.*-snapshot$') else 'stable')
-        | selectattr('version.branch' if __item is match('.*-snapshot$') else 'version.name',
-                     'match',
-                     ('^' ~ install_swift__branch ~ '$') if __item is match('.*-snapshot$')
-                     else ('^' ~ __item ~ '([.]|$)'))
+        | selectattr('version.type', 'equalto', 'snapshot' if install_swift__snapshot else 'stable')
+        | selectattr('version.name', 'match', '^' ~ (install_swift__selector | regex_escape) ~ '([.-]|$)')
         | list
       }}
-  loop: "{{ install_swift__toolchains }}"
+  loop: "{{ install_swift__toolchains | unique }}"
   loop_control:
     loop_var: __item
+  when: install_swift__matches | length > 0
 
-- name: Resolve the concrete global default toolchain
+- name: Require all requested toolchains before removing older versions
+  ansible.builtin.assert:
+    that:
+      - install_swift__missing | length == 0
+    fail_msg: >-
+      Swiftly did not list a matching toolchain for {{ install_swift__missing | join(', ') }}.
+      Check `swiftly list` on the instance before retrying `{{ 'up' | bench_command }}`.
+    quiet: true
+  vars:
+    install_swift__missing: "{{ install_swift__toolchains | difference(install_swift__resolved.keys() | list) }}"
+
+- name: Record the toolchains to keep and the global default
   ansible.builtin.set_fact:
-    install_swift__default_name: >-
-      {{ (install_swift__matches | sort(attribute=install_swift__sort_attr) | last).version.name }}
+    install_swift__keep: "{{ install_swift__resolved.values() | unique }}"
+    install_swift__default_name: "{{ install_swift__resolved[install_swift__default_toolchain] }}"
+    install_swift__repaired_current_default: false
     install_swift__current_default: >-
       {{
         install_swift__installed
         | selectattr('isDefault', 'equalto', true)
         | map(attribute='version.name') | list | first | default('', true)
       }}
-  vars:
-    install_swift__branch: "{{ install_swift__default_toolchain | regex_replace('-snapshot$', '') }}"
-    install_swift__sort_attr: >-
-      {{ 'version.date' if install_swift__default_toolchain is match('.*-snapshot$') else 'version.patch' }}
-    install_swift__matches: >-
-      {{
-        install_swift__installed
-        | selectattr('version.type', 'equalto',
-                     'snapshot' if install_swift__default_toolchain is match('.*-snapshot$') else 'stable')
-        | selectattr('version.branch' if install_swift__default_toolchain is match('.*-snapshot$')
-                     else 'version.name',
-                     'match',
-                     ('^' ~ install_swift__branch ~ '$')
-                     if install_swift__default_toolchain is match('.*-snapshot$')
-                     else ('^' ~ install_swift__default_toolchain ~ '([.]|$)'))
-        | list
-      }}
+
+- name: Verify the requested Swift toolchains
+  ansible.builtin.include_tasks: verify-toolchain.yml
+  loop: "{{ install_swift__keep }}"
+  loop_control:
+    loop_var: install_swift__verify_toolchain
 
 - name: Set the global default Swift toolchain
   ansible.builtin.command: >-
     {{ install_swift__swiftly_bin_dir }}/swiftly use --global-default {{ install_swift__default_name }}
   environment: "{{ install_swift__env }}"
-  when: install_swift__current_default != install_swift__default_name
+  when: install_swift__current_default != install_swift__default_name or install_swift__repaired_current_default
   changed_when: true
   become: true
   become_user: "{{ install_swift__user }}"
@@ -260,11 +226,7 @@
 - name: Uninstall Swift toolchains outside the requested set
   ansible.builtin.command: "{{ install_swift__swiftly_bin_dir }}/swiftly uninstall --assume-yes {{ __item }}"
   environment: "{{ install_swift__env }}"
-  loop: >-
-    {{
-      install_swift__installed | map(attribute='version.name') | list
-      | difference(install_swift__keep | default([]))
-    }}
+  loop: "{{ install_swift__installed | map(attribute='version.name') | list | difference(install_swift__keep) }}"
   loop_control:
     loop_var: __item
   changed_when: true

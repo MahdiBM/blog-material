@@ -1,12 +1,14 @@
 ---
-- name: Create the benchmark session
+- name: Create or resume the benchmark session
   hosts: localhost
   connection: local
   gather_facts: false
 
   vars:
     interactive: "{{ undef() }}"
+    up_resume: "{{ bench_options.type is not defined }}"
     up_instance_type: "{{ bench_options.type | default('') }}"
+    up_standard_instance: "{{ up_instance_type is match(bench_standard_instance_pattern) }}"
     up_hours: "{{ bench_options.hours | default(bench_default_hours) | string }}"
     up_market: "{{ bench_options.market | default(bench_default_market) }}"
     up_zone: "{{ bench_options.zone | default('') }}"
@@ -18,8 +20,8 @@
     up_ipv6_cidr: '^(?=.*:)[0-9A-Fa-f:]+/(?:[0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$'
     up_other_offers: "{{ up_spot_offers | default([]) | rejectattr('zone', 'equalto', up_availability_zone | default('')) | list }}"
     up_usage: |-
-      usage: `make up ARGS='--type <instance-type> [--hours <hours>] [--market <market>] [--zone <zone>] [--ssh-ip <ranges>] [--harden]'`
-      `make up` without parameters resumes setup for an existing session.
+      Create a new session with `make up ARGS='--name <name> --type <instance-type>'`.
+      To resume an existing session, omit --type: `make up ARGS='--name <name>'`.
       --type has the form family.size; --hours is a whole number from 1 to {{ bench_max_hours }}, {{ bench_default_hours }} by default
       --market is {{ bench_markets | join(' or ') }}, {{ bench_default_market }} by default. This setup caps the Spot price at the On-Demand price.
       --zone is an availability zone such as eu-central-1a
@@ -48,24 +50,26 @@
     - name: Read the existing session
       ansible.builtin.import_tasks: ../tasks/read-session.yml
 
-    - name: Decide whether to resume
-      ansible.builtin.set_fact:
-        up_resume: "{{ bench_session_exists }}"
-
-    - name: Require a type and a valid lifetime for a new instance
+    - name: Verify the selected session before creating or resuming an instance
       ansible.builtin.assert:
         that:
-          - up_instance_type | length > 0
-          - up_hours | int <= bench_max_hours
-        fail_msg: "{{ up_usage }}"
+          - up_resume == bench_session_exists
+          - up_resume or not bench_legacy_session
+          - up_resume or up_hours | int <= bench_max_hours
+        fail_msg: |-
+          The saved session does not match the requested operation. Check `make status`.
+          {{ up_usage }}
         quiet: true
-      when: not up_resume
 
     - name: Check the AWS login
       ansible.builtin.import_tasks: ../tasks/check-aws-login.yml
 
     - name: Check the account setup and alerts subscription
       ansible.builtin.import_tasks: ../tasks/ensure-bootstrapped.yml
+      when: not up_resume
+
+    - name: Check that the session name is available in AWS
+      ansible.builtin.import_tasks: ../tasks/check-session-name.yml
       when: not up_resume
 
     - name: Require a default VPC before launch
@@ -85,21 +89,21 @@
               - bench_seconds_left | int > 0
             fail_msg: >-
               {{ bench_session_outputs.instance_type }} ({{ bench_session_outputs.market | title }} Instance) is {{ bench_instance_description }},
-              deadline {{ bench_deadline_display }}. Run `make down`.
+              deadline {{ bench_deadline_display }}. Run `{{ 'down' | bench_command }}`.
             quiet: true
 
         - name: Refuse to replace the existing instance
           ansible.builtin.assert:
             that:
-              - up_instance_type | length == 0 or up_instance_type == bench_session_outputs.instance_type
               - bench_options.hours is not defined or up_hours | int == bench_session_outputs.hours | int
               - bench_options.market is not defined or up_market == bench_session_outputs.market
               - up_zone | length == 0 or up_zone == bench_session_outputs.availability_zone
             fail_msg: |-
               Existing session: {{ bench_session_outputs.instance_type }} ({{ bench_session_outputs.market | title }} Instance, {{ bench_instance_state }})
               in {{ bench_session_outputs.availability_zone }}, {{ bench_session_outputs.hours }} h, deadline {{ bench_deadline_display }}.
-              You can resume with `make up` or add an hour with `make extend ARGS='--additional-hours 1'`.
-              To launch another instance, run `make down` first.
+              To resume with the saved settings, run `make up ARGS='-n {{ bench_session_name }}'`.
+              To add an hour, run `{{ 'extend' | bench_command(additional_hours=1) }}`.
+              To launch another instance, choose a different `--name` and specify `--type`.
             quiet: true
 
         - name: Check for the local session files
@@ -119,7 +123,7 @@
               - up_session_files.results | rejectattr('stat.exists') | length == 0
             fail_msg: >-
               Cannot resume without {{ up_session_files.results | rejectattr('stat.exists') | map(attribute='__file') | join(', ') }}.
-              Restore the missing files or run `make down` to clean up the instance.
+              Restore the missing files or run `{{ 'down' | bench_command }}` to clean up the instance.
             quiet: true
 
     - name: Choose the allowed SSH ranges
@@ -150,7 +154,7 @@
         - name: Report the resumed session
           ansible.builtin.debug:
             msg:
-              - "Resuming the setup of the existing {{ bench_session_outputs.instance_type | bench_color('value') }} instance"
+              - "Resuming `{{ bench_session_name }}` on the existing {{ bench_session_outputs.instance_type | bench_color('value') }} instance"
               - "{{ bench_cost_summary }}"
 
     - name: Create the session
@@ -159,55 +163,29 @@
         - name: Check how long the AWS login lasts
           ansible.builtin.import_tasks: ../tasks/check-login-expiry.yml
 
-        - name: Look for resources from another session
-          ansible.builtin.import_tasks: ../tasks/list-leftovers.yml
-          vars:
-            leftovers_instance_states: "{{ bench_instance_states | difference(['shutting-down']) }}"
-            leftovers_retries: 0
-
-        - name: Allow only one instance at a time
-          ansible.builtin.assert:
-            that:
-              - not bench_has_leftovers
-            fail_msg: |-
-              A {{ bench_project }} instance or resources from one already exist in {{ bench_region }}. This checkout has no session for them.
-              {{ bench_leftover_summary }}
-              Only one instance at a time is supported. Run `make down` in the checkout that created them, or remove them in the AWS console.
-            quiet: true
-
         - name: Describe the instance type
-          ansible.builtin.command:
-            argv:
-              - aws
-              - ec2
-              - describe-instance-types
-              - --profile
-              - "{{ bench_aws_profile }}"
-              - --instance-types
-              - "{{ up_instance_type }}"
-              - --output
-              - json
-          register: up_instance_type_description
-          changed_when: false
-          failed_when: false
+          ansible.builtin.import_tasks: ../tasks/read-instance-types.yml
+          vars:
+            instance_types: ["{{ up_instance_type }}"]
 
         - name: Require a known instance type
           ansible.builtin.assert:
             that:
-              - up_instance_type_description.rc == 0
+              - machines_descriptions.rc == 0
+              - machines_descriptions.stdout | from_json | length == 1
             fail_msg: |-
               Failed to describe the instance type '{{ up_instance_type }}' in region '{{ bench_region }}':
-              {{ up_instance_type_description.stderr }}
+              {{ machines_descriptions.stderr }}
               `make list-machines` shows the instance types available in {{ bench_region }}.
             quiet: true
 
         - name: Read the instance type's vCPUs and architectures
           ansible.builtin.set_fact:
-            up_burstable: "{{ up_instance_type_info.BurstablePerformanceSupported }}"
-            up_vcpus: "{{ up_instance_type_info.VCpuInfo.DefaultVCpus }}"
-            up_architectures: "{{ up_instance_type_info.ProcessorInfo.SupportedArchitectures }}"
+            up_burstable: "{{ up_instance_type_info.burstable }}"
+            up_vcpus: "{{ up_instance_type_info.vcpus }}"
+            up_architectures: "{{ up_instance_type_info.architectures }}"
           vars:
-            up_instance_type_info: "{{ (up_instance_type_description.stdout | from_json).InstanceTypes[0] }}"
+            up_instance_type_info: "{{ machines_descriptions.stdout | from_json | first }}"
 
         - name: Require arm64 or x86_64
           ansible.builtin.assert:
@@ -245,14 +223,22 @@
               vars:
                 up_eligible_zones: "{{ bench_offer_zones.get(up_instance_type, []) }}"
 
+        - name: Explain when EC2 checks the separate vCPU quota
+          ansible.builtin.debug:
+            msg: "{{ up_instance_type }} has a separate {{ up_market | title }} quota. EC2 will check it at launch."
+          when: not up_standard_instance
+
         - name: Check the Standard vCPU quota before launch
-          when: up_instance_type is match(bench_standard_instance_pattern)
+          when: up_standard_instance
           vars:
             quota_market: "{{ up_market }}"
             bench_vcpu_quota: "{{ bench_vcpu_quotas[up_market] }}"
           block:
             - name: Read the Standard vCPU quota
               ansible.builtin.import_tasks: ../tasks/read-vcpu-quota.yml
+
+            - name: Count the project's existing instances toward the quota
+              ansible.builtin.import_tasks: ../tasks/read-project-usage.yml
 
             - name: Leave the quota check to EC2 if the limit is unavailable
               ansible.builtin.debug:
@@ -262,22 +248,34 @@
             - name: Require enough vCPUs for the instance
               ansible.builtin.assert:
                 that:
-                  - bench_vcpu_quota >= up_vcpus
+                  - bench_vcpu_quota >= up_vcpus + used_vcpus
+                success_msg: "The quota covers the requested instance and known project usage."
                 fail_msg: |-
                   {{ up_instance_type }} needs {{ (up_vcpus ~ ' vCPUs') | bench_color('value') }}.
                   The Standard quota for {{ up_market | title }} Instances in {{ bench_region }} is {{ (bench_vcpu_quota ~ ' vCPUs') | bench_color('limit') }}.
+                  {% if bench_project_usage[up_market] is not none %}
+                  This project's pending and running instances already use {{ used_vcpus }} vCPUs in this quota.
+                  {% endif %}
                   `make check-quota` shows pending requests and the next suggested increase.
                   If you request an increase, --desired-value must cover this instance and any vCPUs already in use.
-                  {% if bench_vcpu_quota > 0 %}
-                  For a smaller instance, run `make list-machines ARGS='--max-cpu {{ bench_vcpu_quota | int }}'`.
+                  {% if bench_vcpu_quota > used_vcpus %}
+                  To find smaller instances in the same family, run
+                    `make list-machines ARGS='--family {{ up_instance_type.split('.')[0] }} --max-cpu {{ bench_vcpu_quota - used_vcpus }}'`
                   {% endif %}
                 quiet: true
+              vars:
+                used_vcpus: "{{ bench_project_usage[up_market] | default(0, true) }}"
               when: bench_vcpu_quota is not none
+
+            - name: Report when usage must be checked by EC2
+              ansible.builtin.debug:
+                msg: "WARNING: Project vCPU usage is unavailable. EC2 will check the remaining quota at launch."
+              when: bench_vcpu_quota is not none and bench_project_usage[up_market] is none
 
         - name: Fetch the On-Demand price
           ansible.builtin.import_tasks: ../tasks/read-on-demand-prices.yml
           vars:
-            pricing_instance_type: "{{ up_instance_type }}"
+            instance_types: ["{{ up_instance_type }}"]
 
         - name: Read the products
           ansible.builtin.set_fact:
@@ -330,47 +328,25 @@
                   To launch an On-Demand Instance, run `{{ 'up' | bench_command(market='on-demand') }}`.
                 quiet: true
 
-            - name: Record the time of the Spot price lookup
-              ansible.builtin.set_fact:
-                up_spot_time: "{{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}"
-
             - name: Fetch the current Spot prices
-              ansible.builtin.command:
-                argv:
-                  - aws
-                  - ec2
-                  - describe-spot-price-history
-                  - --profile
-                  - "{{ bench_aws_profile }}"
-                  - --instance-types
-                  - "{{ up_instance_type }}"
-                  - --product-descriptions
-                  - Linux/UNIX
-                  - Linux/UNIX (Amazon VPC)
-                  - --start-time
-                  - "{{ up_spot_time }}"
-                  - --query
-                  - "SpotPriceHistory[].{type: InstanceType, zone: AvailabilityZone, price: SpotPrice}"
-                  - --output
-                  - json
-              register: up_spot_prices
-              changed_when: false
-              failed_when: false
+              ansible.builtin.import_tasks: ../tasks/read-spot-prices.yml
+              vars:
+                spot_price_types: ["{{ up_instance_type }}"]
 
             - name: Keep the lowest Spot price in each zone
               ansible.builtin.set_fact:
-                up_spot_offers: "{{ (bench_offer_zones | bench_spot_offers(up_spot_prices.stdout)).get(up_instance_type, []) }}"
-              when: up_spot_prices.rc == 0
+                up_spot_offers: "{{ (bench_offer_zones | bench_spot_offers(bench_spot_prices.stdout)).get(up_instance_type, []) }}"
+              when: bench_spot_prices.rc == 0
 
             - name: Require a Spot price
               ansible.builtin.assert:
                 that:
-                  - up_spot_prices.rc == 0
+                  - bench_spot_prices.rc == 0
                   - up_spot_offers | length > 0
                 fail_msg: |-
-                  {% if up_spot_prices.rc != 0 %}
+                  {% if bench_spot_prices.rc != 0 %}
                   Could not load Spot prices. Check the AWS error below and retry `{{ 'up' | bench_command }}`.
-                  {{ up_spot_prices.stderr | trim }}
+                  {{ bench_spot_prices.stderr | trim }}
                   {% else %}
                   No usable Spot price for '{{ up_instance_type }}' in '{{ up_zone or bench_region }}' right now.
                   {% endif %}
@@ -399,6 +375,9 @@
 
         - name: Record the architecture and On-Demand price
           ansible.builtin.set_fact:
+            bench_hardware: >-
+              {{ machines_descriptions.stdout | from_json | first
+                 | combine({'processor': up_products[0].product.attributes.physicalProcessor | default('-')}) }}
             up_architecture: "{{ 'arm64' if 'arm64' in up_architectures else 'x86_64' }}"
             up_hourly_price_usd: >-
               {{ up_prices[0] | regex_replace('0+$', '') | regex_replace('\.$', '') if '.' in up_prices[0] else up_prices[0] }}
@@ -424,7 +403,7 @@
         - name: Show the price before creating anything
           ansible.builtin.debug:
             msg:
-              - "{{ up_instance_type | bench_color('value') }} · {{ up_vcpus }} vCPUs · {{ up_architecture }}"
+              - "Session `{{ bench_session_name }}` · {{ up_instance_type | bench_color('value') }} · {{ up_vcpus }} vCPUs · {{ up_architecture }}"
               - "{{ bench_cost_summary }}"
               - "SSH allowed from: {{ up_ssh_ip | default('self-ip', true) | bench_ssh_ranges }}"
 
@@ -449,14 +428,20 @@
               - up_directory.rc == 0
             fail_msg: |-
               Could not create the session directory: {{ up_directory.stderr }}
-              Check whether another `make up` is running. If it stopped, run `make down` to clean up.
+              Check `make status` before retrying.
             quiet: true
+
+        - name: Save the instance specifications for session details
+          ansible.builtin.copy:
+            dest: "{{ bench_hardware_file }}"
+            content: "{{ bench_hardware | to_nice_json }}\n"
+            mode: "u=rw,g=,o="
 
         - name: Generate the session's SSH keys
           community.crypto.openssh_keypair:
             path: "{{ __key.path }}"
             type: ed25519
-            comment: "{{ bench_project }}-{{ __key.role }}"
+            comment: "{{ bench_project }}-{{ bench_session_name }}-{{ __key.role }}"
             mode: "u=rw,g=,o="
           loop:
             - {path: "{{ bench_client_key_file }}", role: client}
@@ -503,7 +488,7 @@
           - bench_session_outputs.deadline_calendar is defined
         fail_msg: |-
           The Terraform outputs of '{{ bench_terraform_dir }}' are incomplete, so the last apply did not finish.
-          Run `make down` to clean up.
+          Run `{{ 'down' | bench_command }}` to clean up.
         quiet: true
 
     - name: Verify the session's AWS termination schedule
@@ -538,7 +523,7 @@
           - groups['benchmark'] | length == 1
         fail_msg: |-
           The Terraform state has no ansible_host in the group 'benchmark'.
-          Run `make down` to clean up.
+          Run `{{ 'down' | bench_command }}` to clean up.
         quiet: true
 
 - name: Set up the instance
@@ -553,12 +538,18 @@
   gather_facts: false
 
   tasks:
+    - name: Read the hardware details for the resumed session
+      ansible.builtin.import_tasks: ../tasks/read-session-hardware.yml
+      when: bench_hardware is not defined
+
     - name: Show how to reach the instance
       ansible.builtin.debug:
         msg:
+          - "{{ 'SESSION DETAILS' | bench_heading }}"
           - >-
-            {{ 'Ready:' | bench_color('success') }} {{ bench_session_outputs.instance_type | bench_color('value') }}
+            {{ 'Ready:' | bench_color('success') }} `{{ bench_session_name }}` · {{ bench_session_outputs.instance_type | bench_color('value') }}
             ({{ bench_session_outputs.market | title }} Instance) at {{ bench_session_outputs.public_ip | bench_color('value') }}
-          - "{{ bench_cost_summary }}"
-          - "Connect: `make ssh`"
+          - "{{ bench_hardware_line }}"
+          - "Connect: `{{ 'ssh' | bench_command }}`"
           - "Deadline: {{ bench_deadline_display | bench_color('value') }}, {{ bench_time_left | bench_color('limit') }} left"
+          - "{{ bench_cost_summary }}"

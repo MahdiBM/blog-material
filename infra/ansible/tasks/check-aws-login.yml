@@ -12,10 +12,16 @@
     that:
       - bench_account_id == session_account
       - bench_region == session_region
+      - bench_session_outputs.account_id | default(bench_account_id) == bench_account_id
+      - bench_session_outputs.region | default(bench_region) == bench_region
+      - bench_saved_vars.account_id | default(bench_account_id) == bench_account_id
+      - bench_saved_vars.region | default(bench_region) == bench_region
+      - bench_session_outputs.session_name | default(bench_session_name) == bench_session_name
+      - bench_saved_vars.session_name | default(bench_session_name) == bench_session_name
     fail_msg: |-
       The session belongs to AWS account {{ session_account }} in {{ session_region }}.
       The '{{ bench_aws_profile }}' profile uses {{ bench_account_id }} in {{ bench_region }}.
-      Restore the session's account and region in that profile, then retry.
+      Check the saved settings and restore the session's account and region in that profile, then retry.
     quiet: true
   vars:
     session_account: "{{ bench_session_outputs.account_id | default(bench_saved_vars.account_id | default('unknown')) }}"

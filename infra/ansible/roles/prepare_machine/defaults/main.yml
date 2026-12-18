@@ -1,4 +1,6 @@
 ---
+prepare_machine_hostname: "{{ undef() }}"
+
 prepare_machine_packages:
   - vim
   - curl

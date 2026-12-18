@@ -15,7 +15,9 @@
 
     - name: Report that this checkout has no saved session
       ansible.builtin.debug:
-        msg: No session recorded in this checkout. To start one, choose an instance type with `make list-machines`.
+        msg: >-
+          No session recorded in this checkout for `{{ bench_session_name }}`.
+          `make list-machines` shows available types. To clean up local files, run `{{ 'down' | bench_command }}`.
       when: not bench_session_exists
 
     - name: Stop without a session
@@ -37,7 +39,7 @@
 
     - name: Warn when AWS termination is unconfirmed
       ansible.builtin.debug:
-        msg: "WARNING: {{ bench_schedule_error }} AWS termination is unconfirmed. Run `make down` to clean up."
+        msg: "WARNING: {{ bench_schedule_error }} AWS termination is unconfirmed. Run `{{ 'down' | bench_command }}` to clean up."
       when: bench_schedule_error | default('') | length > 0
 
     - name: Warn about an unfinished extension
@@ -47,22 +49,27 @@
 
     - name: Fetch the instance's current Spot price
       ansible.builtin.import_tasks: ../tasks/read-session-spot-price.yml
-      when: status_market == 'spot' and bench_instance_state == 'running'
+      when: status_market == 'spot' and bench_instance_state in ['pending', 'running']
 
     - name: Estimate the session cost
       ansible.builtin.import_tasks: ../tasks/estimate-session-cost.yml
 
+    - name: Read the session's hardware details
+      ansible.builtin.import_tasks: ../tasks/read-session-hardware.yml
+
     - name: Show the session
       ansible.builtin.debug:
         msg:
+          - "{{ 'SESSION DETAILS' | bench_heading }}"
+          - "Session name: {{ bench_session_name | bench_color('value') }}"
           - "Instance type: {{ bench_session_outputs.instance_type | bench_color('value') }}"
+          - "{{ bench_hardware_line }}"
           - "Instance ID: {{ bench_session_outputs.instance_id }}"
           - "Purchasing option: {{ status_market | title }} Instance"
           - "State: {{ bench_instance_description | bench_color('success' if bench_instance_state == 'running' else 'warning') }}"
           - "Zone: {{ bench_session_outputs.availability_zone | bench_color('value') }}"
           - "SSH allowed from: {{ bench_session_outputs.ssh_ip | default('unknown') | bench_ssh_ranges }}"
           - "Public IP: {{ bench_session_outputs.public_ip | bench_color('value') }}"
-          - "{{ bench_cost_summary }}"
           - >-
             {{ 'Saved deadline' if bench_schedule_error | default('') else 'AWS deadline' if bench_pending_hours > 0 else 'Deadline' }}:
             {{ bench_deadline_display | bench_color('value') }}
@@ -70,9 +77,10 @@
             {% if bench_instance_state == 'pending' and bench_seconds_left | int > 0 %}
             The instance is starting. You can check again in a moment with `{{ 'status' | bench_command }}`.
             {% elif bench_instance_state != 'running' %}
-            Run `make down` to clean up the session.
+            Run `{{ 'down' | bench_command }}` to clean up the session.
             {% elif bench_seconds_left | int <= 0 %}
-            WARNING: The deadline has passed and AWS still reports the instance running. Run `make down` now.
+            WARNING: The deadline has passed and AWS still reports the instance running. Run `{{ 'down' | bench_command }}` now.
             {% else %}
             Time left: {{ bench_time_left | bench_color('limit') }}
             {% endif %}
+          - "{{ bench_cost_summary }}"

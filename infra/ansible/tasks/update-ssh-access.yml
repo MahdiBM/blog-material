@@ -20,6 +20,7 @@
         plan_tfvars_file: "{{ bench_ssh_tfvars_file }}"
         plan_file_path: "{{ up_ssh_plan }}"
         plan_description: SSH rule changes
+        plan_targets: "{{ ['aws_vpc_security_group_ingress_rule.ssh'] if bench_legacy_session else [] }}"
 
     - name: update-ssh-access | Refuse to change anything except the SSH rules
       ansible.builtin.assert:
@@ -57,7 +58,7 @@
         msg: |-
           Could not update SSH access. The existing instance was kept.
           {{ bench_terraform_error }}
-          Check `make status`, then retry `{{ 'up' | bench_command }}` or run `make down`.
+          Check `make status`, then retry `{{ 'up' | bench_command }}` or run `{{ 'down' | bench_command }}`.
   always:
     - name: update-ssh-access | Remove the temporary plan and variables
       ansible.builtin.file:
