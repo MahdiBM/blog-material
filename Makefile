@@ -46,7 +46,7 @@ help:
 		'make unbootstrap' 'remove the once-per-account setup after removing all sessions' \
 		"make up ARGS='-n <name> -t <type>'" 'create, set up and sync a new instance (Spot by default)' \
 		"make up ARGS='-n <name>'" 'resume setup of an existing session' \
-		'    -n, --name <name>' 'choose a session by name' \
+		'    -n, --name <name>' 'choose a session name, also used as the instance hostname' \
 		'    -t, --type <type>' 'launch a new instance, omit to resume' \
 		'    -H, --hours <1-12>' 'set the session length in hours (default 2)' \
 		'    -m, --market <name>' 'choose spot (default) or on-demand' \

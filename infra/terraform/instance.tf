@@ -79,6 +79,11 @@ resource "aws_instance" "bench" {
     ignore_changes = [ami, user_data]
 
     precondition {
+      condition     = !strcontains(terraform.workspace, ".-") && !strcontains(terraform.workspace, "-.")
+      error_message = "The session name is the instance hostname. A hyphen cannot go immediately before or after a dot."
+    }
+
+    precondition {
       condition     = contains(local.supported_architectures, "x86_64") || contains(local.supported_architectures, "arm64")
       error_message = "${var.instance_type} supports neither x86_64 nor arm64, which the Ubuntu AMIs require."
     }

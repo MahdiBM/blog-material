@@ -3,6 +3,7 @@ import ipaddress
 import os
 import re
 import sys
+from functools import partial
 from itertools import islice
 
 
@@ -37,14 +38,17 @@ class StoreOnce(argparse.Action):
         setattr(namespace, self.dest, self.const if self.nargs == 0 else values)
 
 
-def valid_session_name(name):
+def valid_session_name(name, *, existing=False):
+    if not existing and (".-" in name or "-." in name):
+        return False
     return ".." not in name and re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,30}[a-z0-9])?", name) is not None
 
 
-def session_name(value):
-    if not valid_session_name(value):
+def session_name(value, *, existing=False):
+    if not valid_session_name(value, existing=existing):
         raise argparse.ArgumentTypeError(
-            "expected 1–32 lowercase ASCII letters, digits, or internal hyphens and periods, without consecutive periods"
+            "expected 1–32 lowercase ASCII letters, digits, hyphens or dots. "
+            "Each part separated by dots must start and end with a letter or digit"
         )
     return value
 
@@ -138,8 +142,8 @@ def parse_options(target, arguments):
     if target in ("up", "extend", "down", "ssh", "sync", "status"):
         selectors = parser.add_mutually_exclusive_group() if target == "down" else parser
         selectors.add_argument(
-            "-n", "--name", dest="session_name", action=StoreOnce, type=session_name,
-            metavar="NAME", help="benchmark session name",
+            "-n", "--name", dest="session_name", action=StoreOnce, type=partial(session_name, existing=target != "up"),
+            metavar="NAME", help="benchmark session name and instance hostname",
         )
         if target == "down":
             selectors.add_argument(

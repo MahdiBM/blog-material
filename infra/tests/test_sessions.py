@@ -245,6 +245,13 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.commands.assert_called_once_with(["ssh", "-F", config, "-tt", "--", "bench", "printf", "--", "-n", "remote"])
 
+    def test_sessions_with_old_names_can_still_be_found_and_removed(self):
+        self.record("arm-.old")
+        self.assertEqual(session.session_names(), ["arm-.old"])
+        with patch.object(session, "playbook", side_effect=self.simulate_teardown):
+            session.run("down", ["-n", "arm-.old"])
+        self.assertEqual(session.session_names(), [])
+
     def test_independent_launch_locks_and_exclusive_cleanup(self):
         with session.lock("project", shared=True), session.lock("session-arm"):
             with self.assertRaisesRegex(session.SessionError, "busy"):

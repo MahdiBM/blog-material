@@ -28,6 +28,19 @@ class SessionOptionsTests(unittest.TestCase):
         for name in ("", ".", "..", "-a", "a-", ".a", "a.", "a..b", "a/b", "a_b", "A", "é", "a\n", "a" * 33):
             self.assertFalse(options.valid_session_name(name), repr(name))
 
+    def test_up_accepts_valid_hostname_labels(self):
+        for name in ("mach-c9gd.medium", "arm.1-west", "a--b", "0"):
+            with self.subTest(name=name):
+                self.assertEqual(options.parse_options("up", ["--name", name, "--type", "c9gd.medium"]), (
+                    {"session_name": name, "type": "c9gd.medium"}, [],
+                ))
+
+    def test_up_rejects_hyphens_at_hostname_label_boundaries(self):
+        for name in ("a-.b", "a.-b", "bad.-label.d"):
+            with self.subTest(name=name):
+                error = self.assert_rejected("up", ["--name", name, "--type", "c9gd.medium"])
+                self.assertIn("usage: make up", error)
+
     def test_up_aliases_and_native_options(self):
         arguments = [
             "-n", "bench", "-tc9gd.medium", "-H=12", "-m", "on-demand", "-z", "us-east-2b",

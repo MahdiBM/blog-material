@@ -90,17 +90,22 @@
   tags:
     - cpu_reservation
 
-- name: Start interactive SSH logins in the benchmark checkout
+- name: Show the full hostname and open the checkout in interactive SSH logins
   ansible.builtin.blockinfile:
     path: ~/.bashrc
     create: true
     mode: "0644"
     marker: "# {mark} ANSIBLE MANAGED BLOCK: benchmark checkout"
     block: |
-      if shopt -q login_shell && [[ $- == *i* && -n ${SSH_TTY:-} && -d "$HOME/{{ bench_project }}" ]]; then
-        cd -- "$HOME/{{ bench_project }}" || return
+      if shopt -q login_shell && [[ $- == *i* && -n ${SSH_TTY:-} ]]; then
+        PS1=${PS1//\\h/\\H}
+        if [[ -d "$HOME/{{ bench_project }}" ]]; then
+          cd -- "$HOME/{{ bench_project }}" || return
+        fi
       fi
   become: false
+  tags:
+    - hostname
 
 - name: Seed the benchmark user's Bash history
   ansible.builtin.copy:

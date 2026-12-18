@@ -56,6 +56,7 @@
     - role: prepare_machine
       become: true
       vars:
+        prepare_machine_hostname: "{{ bench_session_name }}"
         prepare_machine_benchmark_user: ubuntu
         prepare_machine_harden: "{{ bench_harden | bool }}"
       tags:

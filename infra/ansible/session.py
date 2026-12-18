@@ -95,7 +95,7 @@ def candidate_names():
             for entry in root.iterdir():
                 if entry == LOCKS or not entry.is_dir():
                     continue
-                if not valid_session_name(entry.name) or entry.name == "default":
+                if not valid_session_name(entry.name, existing=True) or entry.name == "default":
                     raise SessionError(f"Unexpected session directory at {entry}. Check its name before continuing.")
                 names.add(entry.name)
     return sorted(names)
@@ -116,7 +116,7 @@ def overview_records():
             records[name] = record
     for path in LOCKS.glob("session-*"):
         name = path.name.removeprefix("session-")
-        if valid_session_name(name):
+        if valid_session_name(name, existing=True):
             try:
                 with lock(path.name, shared=True):
                     pass
