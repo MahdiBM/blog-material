@@ -58,8 +58,8 @@ bench_pending_extension: >-
   Run `{{ 'extend' | bench_command(additional_hours=bench_pending_hours) }}` to finish the extension without adding those hours again.
 bench_deadline_display: "{{ bench_session_outputs.deadline_unix | bench_display_time }}"
 bench_billing_notice: >-
-  ──── {{ now().timestamp() | bench_display_time | bench_color('value') }} ────
-  The instance is up. {{ bench_billing_message | bench_color('warning') }} ────
+  ── {{ now().timestamp() | bench_display_time | bench_color('value') }} ──
+  The instance is up. {{ bench_billing_message | bench_color('warning') }} ──
 bench_terraform_error: >-
   {{ ansible_failed_result.msg | default('Terraform failed')
   | regex_replace('\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b', '<IP>') }}

@@ -94,8 +94,8 @@ class PreflightTests(unittest.TestCase):
                 self.assertIn("$0.1068", output)
                 self.assertIn("(01:00:00 UTC)", output)
                 if state == "running":
-                    self.assertRegex(output, r"──── \d{4}-\d\d-\d\d \d\d:\d\d:\d\d \S+ \(\d\d:\d\d:\d\d UTC\) ────")
-                    self.assertIn("UTC) ──── The instance is up. You're still being billed for it.", output)
+                    self.assertRegex(output, r"── \d{4}-\d\d-\d\d \d\d:\d\d:\d\d \S+ \(\d\d:\d\d:\d\d UTC\) ──")
+                    self.assertIn("UTC) ── The instance is up. You're still being billed for it.", output)
                     self.assertIn("Time left: 1h 2m 3s", output)
                 else:
                     self.assertNotIn("being billed", output)
