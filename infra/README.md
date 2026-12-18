@@ -174,6 +174,8 @@ make status ARGS='--name instance-c9gd'
 - `make up` will always print the estimated and maximum total session cost for the instance (like `make status ARGS='--name <the-name>'`) when creating a new one.
   - Disk, public IPv4 and any surplus CPU credits are not included. See [Costs Overview](#costs-overview).
 - Each instance costs according to its spec. The cost can widely vary, from $0.01/hour or less, to ~$2.5+/hour for bare "metal" instances and higher.
+- `make down` lists the session names in this checkout. Press Enter to remove them all or Ctrl+C to cancel.
+  - Use `make down ARGS='--name <the-name>'` to remove one session or `make down ARGS='--all-sessions'` to remove them all without prompting.
 - After `make down`, you can check the costs in Cost Explorer. Bootstrap Terraform's infra will remain.
   - Filter by `mahdibm-materials-costs=session` to exclude bootstrap costs. For one session name, also filter by `mahdibm-materials-session-costs=<the-name>`.
 - If `make up` fails, run `make up ARGS='--name <the-name>'` to resume it on the running instance.

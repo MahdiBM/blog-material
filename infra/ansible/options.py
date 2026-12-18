@@ -134,8 +134,12 @@ def parse_options(target, arguments):
             "Put Terraform options after `--`, e.g. `%(prog)s ARGS='-- -no-color'`."
         )
     elif target in ("up", "extend", "down", "sync", "status", "prepare-for-bootstrap", "check-quota", "list-machine-prices"):
+        usage = "ARGS='[options] [-- ansible-playbook-options]'"
+        if target == "down":
+            usage = "[ARGS='(-n NAME | --all-sessions) [-- ansible-playbook-options]']"
+            parser.description = "Without arguments, list the sessions in this checkout and ask before removing them all."
         parser.usage = (
-            "%(prog)s ARGS='[options] [-- ansible-playbook-options]'\n"
+            f"%(prog)s {usage}\n"
             "Put project options before `--` and Ansible options after it, e.g. `-- -v`."
         )
     else:
@@ -148,7 +152,8 @@ def parse_options(target, arguments):
         )
         if target == "down":
             selectors.add_argument(
-                "--all-sessions", action=StoreOnce, nargs=0, const=True, help="destroy all sessions in this checkout",
+                "--all-sessions", action=StoreOnce, nargs=0, const=True,
+                help="remove all sessions in this checkout without prompting",
             )
     if target == "up":
         parser.add_argument("-t", "--type", action=StoreOnce, type=instance_type, help="EC2 type for a new session")
@@ -183,9 +188,10 @@ def parse_options(target, arguments):
     if target == "ssh":
         project_args, ssh_options = split_ssh_options(parser, project_args)
     options = vars(parser.parse_args(project_args))
-    if target in ("up", "extend", "down", "ssh", "sync") and "session_name" not in options and "all_sessions" not in options:
-        flags = "--name NAME or --all-sessions" if target == "down" else "--name NAME"
-        parser.error(f"pass {flags}. Run `make status` to list sessions.")
+    if target in ("up", "extend", "ssh", "sync") and "session_name" not in options:
+        parser.error("pass --name NAME. Run `make status` to list sessions.")
+    if target == "down" and arguments and not options:
+        parser.error("pass --name NAME or --all-sessions. Run `make status` to list sessions.")
     if target == "extend" and int(options.get("additional_hours", "0")) not in range(1, MAX_HOURS + 1):
         parser.error(f"pass --additional-hours from 1 to {MAX_HOURS}")
     if target == "up" and "type" in options and "hours" in options and int(options["hours"]) > MAX_HOURS:

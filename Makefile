@@ -59,8 +59,9 @@ help:
 		"make ssh ARGS='-n <name>'" 'open a shell in ~/mahdibm-materials on the instance' \
 		'make status' 'list all sessions and their combined hourly costs' \
 		"make status ARGS='-n <name>'" 'show one session, its total estimated and maximum cost and time left' \
+		'make down' 'list session names and ask before removing them all' \
 		"make down ARGS='-n <name>'" 'remove one session and verify cleanup' \
-		'make down ARGS=--all-sessions' 'verify and remove all sessions in this checkout' \
+		'make down ARGS=--all-sessions' 'verify and remove all sessions in this checkout without prompting' \
 		'make check' 'lint and test Terraform and Ansible' \
 		'make <target> ARGS="..."' 'put Ansible or Terraform options after -- (ssh uses -- before a remote command)'
 

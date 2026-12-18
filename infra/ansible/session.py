@@ -249,8 +249,24 @@ def down(name, arguments):
         )
 
 
-def down_all(arguments):
-    names = session_names()
+def confirm_down_all(names):
+    if not sys.stdin.isatty():
+        raise SessionError(
+            "No terminal to confirm cleanup. Run `make down ARGS='-n <name>'` for one session "
+            "or `make down ARGS='--all-sessions'` for all sessions."
+        )
+    sessions = "\n".join(f"  {name}" for name in names)
+    prompt = (
+        f"{sessions}\n\n"
+        "To remove one session, press Ctrl+C and run `make down ARGS='-n <name>'`.\n"
+        "Press Enter to remove all listed sessions."
+    )
+    print(stderr_text(prompt), file=sys.stderr, flush=True)
+    if sys.stdin.readline() != "\n":
+        raise SessionError("Stopped, nothing was removed.")
+
+
+def down_all(names, arguments):
     prepare("ansible-dependencies", "session-init")
     playbook("check-bootstrap", [], bootstrap_action="check-sessions", bench_known_session_names=names)
     if not names:
@@ -306,10 +322,13 @@ def run(target, arguments):
         prepare("ansible-dependencies")
         playbook(target, native)
         return
-    if options.get("all_sessions"):
+    if target == "down" and "session_name" not in options:
         with lock("project"):
+            names = session_names()
+            if names and not options.get("all_sessions"):
+                confirm_down_all(names)
             check_bootstrap(target)
-            down_all(native)
+            down_all(names, native)
         return
     if target == "status" and "session_name" not in options:
         check_bootstrap(target)

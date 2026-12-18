@@ -93,13 +93,15 @@ class SessionOptionsTests(unittest.TestCase):
                 self.assert_rejected("extend", ["-n", "bench", *arguments])
 
     def test_session_selectors(self):
-        for target in ("up", "extend", "sync", "down", "ssh"):
+        for target in ("up", "extend", "sync", "ssh"):
             with self.subTest(target=target):
                 error = self.assert_rejected(target, [])
                 self.assertIn("--name NAME", error)
                 self.assertIn("make status", error)
         self.assertEqual(options.parse_options("status", []), ({}, []))
         self.assertEqual(options.parse_options("status", ["-nbench"]), ({"session_name": "bench"}, []))
+        self.assertEqual(options.parse_options("down", []), ({}, []))
+        self.assert_rejected("down", ["--", "-v"])
         self.assertEqual(options.parse_options("down", ["--all-sessions", "--", "--check"]), (
             {"all_sessions": True}, ["--check"],
         ))

@@ -157,6 +157,43 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(session.session_names(), [])
         self.assertEqual(stderr.getvalue().count("make bootstrap"), 1, stderr.getvalue())
 
+    def test_bare_down_lists_sessions_and_removes_them_on_enter(self):
+        for name in ("zen", "arm"):
+            self.record(name)
+        with (
+            patch("sys.stdin", io.StringIO("\n")) as stdin,
+            patch.object(stdin, "isatty", return_value=True),
+            redirect_stderr(io.StringIO()) as stderr,
+            patch.object(session, "playbook", side_effect=self.simulate_teardown),
+        ):
+            session.run("down", [])
+        prompt = stderr.getvalue()
+        self.assertEqual(prompt.partition("\n\n")[0].split(), ["arm", "zen"])
+        self.assertIn("make down ARGS='-n <name>'", prompt)
+        self.assertIn("Press Enter", prompt)
+        self.assertEqual(session.session_names(), [])
+
+    def test_bare_down_cancels_on_text_whitespace_or_eof(self):
+        self.record("arm")
+        for response in ("no\n", " \t\n", ""):
+            with (
+                self.subTest(response=response),
+                patch("sys.stdin", io.StringIO(response)) as stdin,
+                patch.object(stdin, "isatty", return_value=True),
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(session.SessionError),
+            ):
+                session.run("down", [])
+            self.commands.assert_not_called()
+            self.assertEqual(session.session_names(), ["arm"])
+
+    def test_bare_down_requires_an_explicit_flag_without_a_terminal(self):
+        self.record("arm")
+        with patch("sys.stdin", io.StringIO("\n")), self.assertRaisesRegex(session.SessionError, "--all-sessions"):
+            session.run("down", [])
+        self.commands.assert_not_called()
+        self.assertEqual(session.session_names(), ["arm"])
+
     def test_bootstrap_and_diagnostics_work_without_bootstrap_state(self):
         self.bootstrap_state.unlink()
         (self.bootstrap_state.parent / "terraform.tfvars.json").write_text("{}")
