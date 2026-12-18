@@ -4,8 +4,8 @@ ansible_shell_type: sh
 bench_aws_profile: mahdibm-materials
 bench_project: mahdibm-materials
 bench_tag_key: Project
-bench_max_hours: 12
-bench_default_hours: 2
+bench_max_hours: 30
+bench_default_hours: 1
 bench_pricing_region: us-east-1
 bench_billing_region: us-east-1
 bench_default_market: spot

@@ -48,13 +48,13 @@ help:
 		"make up ARGS='-n <name>'" 'resume setup of an existing session' \
 		'    -n, --name <name>' 'choose a session name, also used as the instance hostname' \
 		'    -t, --type <type>' 'launch a new instance, omit to resume' \
-		'    -H, --hours <1-12>' 'set the session length in hours (default 2)' \
+		'    -H, --hours <1-30>' 'set the session length in hours (default 1)' \
 		'    -m, --market <name>' 'choose spot (default) or on-demand' \
 		'    -z, --zone <zone>' 'choose an availability zone' \
 		'    -s, --ssh-ip <ranges>' 'allow SSH from self-ip or comma-separated CIDRs' \
 		'    -S, --harden | --no-harden' 'apply OS and SSH hardening or skip it (default)' \
 		"make extend ARGS='-n <name> -H <hours>'" 'show costs and extend an existing session' \
-		'    -H, --additional-hours <hours>' 'add whole hours, up to 12 h remaining' \
+		'    -H, --additional-hours <hours>' 'add whole hours, up to 30 h remaining' \
 		"make sync ARGS='-n <name>'" 'copy the checkout again, uncommitted changes included' \
 		"make ssh ARGS='-n <name>'" 'open a shell in ~/mahdibm-materials on the instance' \
 		'make status' 'list all sessions and their combined hourly costs' \

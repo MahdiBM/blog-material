@@ -43,14 +43,14 @@ class SessionOptionsTests(unittest.TestCase):
 
     def test_up_aliases_and_native_options(self):
         arguments = [
-            "-n", "bench", "-tc9gd.medium", "-H=12", "-m", "on-demand", "-z", "us-east-2b",
+            "-n", "bench", "-tc9gd.medium", "-H=30", "-m", "on-demand", "-z", "us-east-2b",
             "-s", "192.0.2.1/24,2001:db8::/32", "-S", "TrUe", "--", "-vv", "-e", "value with spaces", "--", "-n",
         ]
         project, native = options.parse_options("up", arguments)
         self.assertEqual(project, {
             "session_name": "bench",
             "type": "c9gd.medium",
-            "hours": "12",
+            "hours": "30",
             "market": "on-demand",
             "zone": "us-east-2b",
             "ssh_ip": "192.0.2.0/24,2001:db8::/32",
@@ -61,8 +61,8 @@ class SessionOptionsTests(unittest.TestCase):
             "-n", "bench", "-s", "192.0.2.1/24,2001:db8::/32", "-S", "TrUe",
             "--", "-vv", "-e", "value with spaces", "--", "-n",
         ])
-        self.assertEqual(options.parse_options("up", ["--name=bench", "--hours=16", "--no-harden"]), (
-            {"session_name": "bench", "hours": "16", "harden": "no"}, [],
+        self.assertEqual(options.parse_options("up", ["--name=bench", "--hours=31", "--no-harden"]), (
+            {"session_name": "bench", "hours": "31", "harden": "no"}, [],
         ))
         self.assertEqual(options.parse_options("up", ["-n", "bench", "-S"]), (
             {"session_name": "bench", "harden": "yes"}, [],
@@ -77,7 +77,7 @@ class SessionOptionsTests(unittest.TestCase):
         for arguments in (
             ["--name=again"], ["-n"], ["--name="], ["-s="], ["--ssh-ip", "invalid"],
             ["--ssh-ip", "192.0.2.1"], ["--ssh-ip", "2001:db8::/32"], ["--ssh-ip", "192.0.2.1/33"],
-            ["--ssh-ip", "192.0.2.1/24,2001:db8::/129"], ["--type", "invalid"], ["-t", "c9gd.medium", "-H", "13"],
+            ["--ssh-ip", "192.0.2.1/24,2001:db8::/129"], ["--type", "invalid"], ["-t", "c9gd.medium", "-H", "31"],
             ["-m", "spot", "--market=spot"], ["-S", "--no-harden"], ["--no-harden", "--harden", "no"],
             ["-z", "not-a-zone"], ["--na", "bench"], ["-vv"],
         ):
@@ -85,10 +85,10 @@ class SessionOptionsTests(unittest.TestCase):
                 self.assert_rejected("up", ["-n", "bench", *arguments])
 
     def test_extend_options(self):
-        self.assertEqual(options.parse_options("extend", ["-n", "bench", "-H", "12"]), (
-            {"session_name": "bench", "additional_hours": "12"}, [],
+        self.assertEqual(options.parse_options("extend", ["-n", "bench", "-H", "30"]), (
+            {"session_name": "bench", "additional_hours": "30"}, [],
         ))
-        for arguments in ([], ["-H", "0"], ["-H", "2", "--additional-hours", "2"], ["-H", "13"], ["-H", "1.0"]):
+        for arguments in ([], ["-H", "0"], ["-H", "2", "--additional-hours", "2"], ["-H", "31"], ["-H", "1.0"]):
             with self.subTest(arguments=arguments):
                 self.assert_rejected("extend", ["-n", "bench", *arguments])
 

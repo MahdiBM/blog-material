@@ -120,13 +120,13 @@ make aws ARGS='login'
 make list-machines ARGS='--min-gen 8 --pmu'
 # pick a --name for each instance
 # --type is required for a new instance
-# --hours defaults to 2, at most 12
+# --hours requested instance lifetime. Defaults to 1, at most 30
 # --market is spot (default, much cheaper) or on-demand (pricier, no Spot Instance interruptions)
 # --harden to apply hardening; will add ~10 mins to startup time
 # for first try you can use `c9gd.medium` (Possibly ~$0.005/h)
 # Or try `c9g.12xlarge` (full socket) (Possibly ~$0.5/h)
-make up ARGS='--name instance-c9gd --type c9gd.medium --hours 1 --market spot'
-# make up ARGS='--name instance-c9g --type c9g.12xlarge --hours 1 --market spot'
+make up ARGS='--name instance-c9gd --type c9gd.medium'
+# make up ARGS='--name instance-c9g --type c9g.12xlarge'
 
 # open a shell session on the instance
 make ssh ARGS='--name instance-c9gd'
@@ -143,7 +143,7 @@ make down ARGS='--name instance-c9gd'
 A few more of the commands:
 
 ```bash
-# add 2 more hours; capped at 12 hours remaining
+# add 2 more hours; capped at 30 hours remaining
 make extend ARGS='--name instance-c9gd --additional-hours 2'
 # sync any local changes to the instance via rsync
 make sync ARGS='--name instance-c9gd'
@@ -236,8 +236,8 @@ This removes the alerts, email subscription, budget, shared schedule group and s
   - `make up` requires that the SNS topic has a confirmed subscription for `alerts_email` in `terraform.tfvars.json` (i.e. you've confirmed the email AWS sends to you).
 - Each named session has its own instance and schedule group. All sessions share one alerts topic and monthly budget.
 - The instance type and the estimated and maximum total session costs for the instance are printed by `make up`.
-- Instances start with 1 to 12 hours lifetime, 2 by default.
-  - `make extend` can add more hours, capped at 12 hours remaining.
+- Instances start with 1 to 30 hours lifetime, 1 by default.
+  - `make extend` can add more hours, capped at 30 hours remaining.
 - The instance will try to power off and terminate itself at the deadline to stop the bills.
 - EventBridge Scheduler will also try to terminate the instance at the deadline.
   - If it fails, the setup will try to alert you via email (see below).

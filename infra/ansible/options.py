@@ -7,6 +7,7 @@ from functools import partial
 from itertools import islice
 
 
+MAX_HOURS = 30
 SSH_FLAGS = "46AaCfGgKkMNqsTtVvXxYyZ"
 SSH_OPTIONS_WITH_VALUES = "BbcDEeFIiJLlmOoPpQRSwW"
 STDERR_COLORS = {"red": "\033[1;31m", "yellow": "\033[1;33m", "cyan": "\033[1;36m"}
@@ -152,7 +153,8 @@ def parse_options(target, arguments):
     if target == "up":
         parser.add_argument("-t", "--type", action=StoreOnce, type=instance_type, help="EC2 type for a new session")
         parser.add_argument(
-            "-H", "--hours", action=StoreOnce, type=whole_hours, help="initial session length (1–12 hours, default 2)",
+            "-H", "--hours", action=StoreOnce, type=whole_hours,
+            help=f"initial session length (1–{MAX_HOURS} hours, default 1)",
         )
         parser.add_argument(
             "-m", "--market", action=StoreOnce, choices=("spot", "on-demand"),
@@ -172,7 +174,7 @@ def parse_options(target, arguments):
     elif target == "extend":
         parser.add_argument(
             "-H", "--additional-hours", action=StoreOnce, type=whole_hours, metavar="N",
-            help="whole hours to add (1–12, up to 12 hours remaining)",
+            help=f"whole hours to add (1–{MAX_HOURS}, up to {MAX_HOURS} hours remaining)",
         )
 
     arguments = list(arguments)
@@ -184,10 +186,10 @@ def parse_options(target, arguments):
     if target in ("up", "extend", "down", "ssh", "sync") and "session_name" not in options and "all_sessions" not in options:
         flags = "--name NAME or --all-sessions" if target == "down" else "--name NAME"
         parser.error(f"pass {flags}. Run `make status` to list sessions.")
-    if target == "extend" and int(options.get("additional_hours", "0")) not in range(1, 13):
-        parser.error("pass --additional-hours from 1 to 12")
-    if target == "up" and "type" in options and int(options.get("hours", "2")) > 12:
-        parser.error("--hours must be from 1 to 12 for a new session")
+    if target == "extend" and int(options.get("additional_hours", "0")) not in range(1, MAX_HOURS + 1):
+        parser.error(f"pass --additional-hours from 1 to {MAX_HOURS}")
+    if target == "up" and "type" in options and "hours" in options and int(options["hours"]) > MAX_HOURS:
+        parser.error(f"--hours must be from 1 to {MAX_HOURS} for a new session")
     if target == "ssh":
         return options, ssh_options, passthrough
     return options, passthrough

@@ -51,7 +51,7 @@ locals {
   ubuntu_release       = "26.04"
   root_volume_size_gib = 30
 
-  max_hours       = 12
+  max_hours       = 30
   warning_minutes = 15
   markets         = ["spot", "on-demand"]
 }
