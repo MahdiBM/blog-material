@@ -94,8 +94,16 @@ class ExtendTests(unittest.TestCase):
         return output
 
     def test_retry_after_recording_finishes_without_adding_hours(self):
+        (self.root / "hardware.json").write_text(json.dumps({
+            "type": "c9gd.medium", "architectures": ["arm64"], "metal": False, "vcpus": 1,
+            "memory": 2048, "processor": "AWS Graviton5",
+        }))
+        curl = self.root / "curl"
+        curl.write_text("#!/usr/bin/env bash\nexit 1\n")
+        curl.chmod(0o700)
         output = self.run_extend(saved_hours=3, aws_hours=3, marker_hours=3, succeed=True)
         self.assertIn("Session already extended. No more time added.", output)
+        self.assertIn("c9gd.medium · AWS Graviton5 · arm64 · 1 vCPU · 2 GiB RAM · PMU:", output)
         self.assertIn("TOTAL SESSION COST · 3 h", output)
         self.assertNotIn("Added 1 h", output)
         self.assertEqual(json.loads(self.saved.read_text()), {"hours": 3, "ssh_cidrs": ["192.0.2.1/32"]})

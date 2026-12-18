@@ -13,21 +13,9 @@
           ansible.builtin.import_tasks: ../tasks/read-aws-profile.yml
 
         - name: Describe the instance types in the region
-          ansible.builtin.command:
-            argv:
-              - aws
-              - ec2
-              - describe-instance-types
-              - --profile
-              - "{{ bench_aws_profile }}"
-              - --query
-              - >-
-                InstanceTypes[].{type: InstanceType, architectures: ProcessorInfo.SupportedArchitectures,
-                vcpus: VCpuInfo.DefaultVCpus, memory: MemoryInfo.SizeInMiB, metal: BareMetal, spot: contains(SupportedUsageClasses, 'spot')}
-              - --output
-              - json
-          register: machines_descriptions
-          changed_when: false
+          ansible.builtin.import_tasks: ../tasks/read-instance-types.yml
+          vars:
+            instance_type: ""
 
         - name: Read the instance type offerings and default subnets
           ansible.builtin.import_tasks: ../tasks/read-machine-offerings.yml

@@ -190,12 +190,38 @@ def launch_command(name, palette):
     return prefix + machine_name(name, palette) + suffix
 
 
-def format_row(row, width, palette):
-    name, arch, spot, interrupted, pmu, cpu, vcpus, memory, price = row
-    machine = machine_name(f"{name:<20}", palette)
+def processor_colors(arch, cpu):
     arch_color = "cyan" if arch == "arm64" else "purple"
     vendor = re.search(r"\b(intel|amd)\b", cpu, re.IGNORECASE)
     cpu_color = PROCESSOR_COLORS[vendor[0].lower()] if vendor else arch_color
+    return arch_color, cpu_color
+
+
+def machine_architecture(spec):
+    return next((arch for arch in ("arm64", "x86_64") if arch in spec["architectures"]), None)
+
+
+def bench_session_hardware(spec, palette):
+    if not spec:
+        return "Hardware details unavailable."
+    arch = machine_architecture(spec)
+    cpu = spec.get("processor") or "-"
+    arch_color, cpu_color = processor_colors(arch, cpu)
+    vcpus = spec["vcpus"]
+    full = has_full_pmu(spec["type"], spec["metal"], set() if spec["metal"] else full_counter_sizes())
+    return " · ".join((
+        highlight(cpu, palette.get(cpu_color)) if cpu != "-" else "Processor unavailable",
+        highlight(arch, palette.get(arch_color)),
+        highlight(f"{vcpus} vCPU{'s' if vcpus != 1 else ''}", palette.get("value")),
+        highlight(f"{spec['memory'] / 1024:g} GiB RAM", palette.get("value")),
+        "PMU: " + (highlight("full", palette.get("yellow"), bold=True) if full else "full support unconfirmed"),
+    ))
+
+
+def format_row(row, width, palette):
+    name, arch, spot, interrupted, pmu, cpu, vcpus, memory, price = row
+    machine = machine_name(f"{name:<20}", palette)
+    arch_color, cpu_color = processor_colors(arch, cpu)
     architecture = highlight(f"{arch:<6}", palette.get(arch_color))
     processor = highlight(f"{cpu:<{width}}", palette.get(cpu_color) if cpu != "-" else None)
     capacity = highlight(f"{vcpus:>5} {memory:>7}", palette.get("value"))
@@ -232,7 +258,7 @@ def benchmark_machines(descriptions, zones, spot_prices, pricing, region, option
             continue
         if not min_cpu <= spec["vcpus"] <= max_cpu:
             continue
-        arch = next((a for a in ("arm64", "x86_64") if a in spec["architectures"]), None)
+        arch = machine_architecture(spec)
         if not arch or (options["arch"] and options["arch"] != arch):
             continue
         full = has_full_pmu(name, spec["metal"], counter_sizes)
@@ -369,6 +395,7 @@ def bench_session_table(sessions, instances, prices, now, palette, *, cost_headi
 class FilterModule:
     def filters(self):
         return {
+            "bench_session_hardware": bench_session_hardware,
             "bench_session_table": bench_session_table,
             "bench_standard_usage": bench_standard_usage,
             "bench_machine_zones": bench_machine_zones,

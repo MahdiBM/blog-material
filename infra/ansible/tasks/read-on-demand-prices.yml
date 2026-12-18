@@ -28,3 +28,4 @@
       - {Type: TERM_MATCH, Field: licenseModel, Value: No License required}
   register: pricing_result
   changed_when: false
+  failed_when: pricing_result.rc != 0 and not (pricing_optional | default(false))

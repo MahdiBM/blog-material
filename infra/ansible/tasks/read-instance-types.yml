@@ -1,0 +1,15 @@
+---
+- name: read-instance-types | Read EC2 instance specifications
+  ansible.builtin.command:
+    argv: >-
+      {{ ['aws', 'ec2', 'describe-instance-types', '--profile', bench_aws_profile,
+          '--query', instance_query, '--output', 'json'] +
+         (['--instance-types', instance_type] if instance_type else []) }}
+  vars:
+    instance_query: >-
+      InstanceTypes[].{type: InstanceType, architectures: ProcessorInfo.SupportedArchitectures,
+      vcpus: VCpuInfo.DefaultVCpus, memory: MemoryInfo.SizeInMiB, metal: BareMetal,
+      spot: contains(SupportedUsageClasses, 'spot'), burstable: BurstablePerformanceSupported}
+  register: machines_descriptions
+  changed_when: false
+  failed_when: machines_descriptions.rc != 0 and not instance_type

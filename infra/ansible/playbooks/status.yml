@@ -54,12 +54,16 @@
     - name: Estimate the session cost
       ansible.builtin.import_tasks: ../tasks/estimate-session-cost.yml
 
+    - name: Read the session's hardware details
+      ansible.builtin.import_tasks: ../tasks/read-session-hardware.yml
+
     - name: Show the session
       ansible.builtin.debug:
         msg:
           - "{{ 'SESSION DETAILS' | bench_heading }}"
           - "Session name: {{ bench_session_name | bench_color('value') }}"
           - "Instance type: {{ bench_session_outputs.instance_type | bench_color('value') }}"
+          - "{{ bench_hardware_line }}"
           - "Instance ID: {{ bench_session_outputs.instance_id }}"
           - "Purchasing option: {{ status_market | title }} Instance"
           - "State: {{ bench_instance_description | bench_color('success' if bench_instance_state == 'running' else 'warning') }}"

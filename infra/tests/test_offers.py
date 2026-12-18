@@ -20,6 +20,40 @@ class ProcessorColorTests(unittest.TestCase):
                 self.assertNotIn("\033", machines.format_row(row, 20, {}))
 
 
+class SessionHardwareTests(unittest.TestCase):
+    @patch.object(machines, "full_counter_sizes", return_value=set())
+    def test_virtual_machine_with_unconfirmed_counters(self, _sizes):
+        spec = {
+            "type": "c9gd.medium", "architectures": ["arm64"], "metal": False,
+            "vcpus": 1, "memory": 2048, "processor": "AWS Graviton5",
+        }
+
+        line = machines.bench_session_hardware(spec, {})
+
+        self.assertTrue(line.startswith("AWS Graviton5 · arm64 · 1 vCPU · 2 GiB RAM · "))
+        self.assertIn("PMU: full support unconfirmed", line)
+
+    @patch.dict("os.environ", {"TERM": "xterm-256color", "NO_COLOR": ""})
+    @patch.object(machines, "full_counter_sizes", return_value={"*8a.24xlarge"})
+    def test_full_counters_and_vendor_colors(self, _sizes):
+        palette = terminal.bench_palette(True, "dark")
+        for name, metal, cpu, color in (
+            ("c8i.metal-24xl", True, "Intel Xeon", "purple"),
+            ("c8a.24xlarge", False, "5th Gen AMD EPYC", "orange"),
+        ):
+            with self.subTest(name=name):
+                spec = {
+                    "type": name, "architectures": ["x86_64"], "metal": metal,
+                    "vcpus": 96, "memory": 196608 + 512, "processor": cpu,
+                }
+                line = machines.bench_session_hardware(spec, {})
+                colored = machines.bench_session_hardware(spec, palette)
+
+                self.assertEqual(line, f"{cpu} · x86_64 · 96 vCPUs · 192.5 GiB RAM · PMU: full")
+                self.assertIn(f"\033[{palette[color]}m{cpu}", colored)
+                self.assertIn(f"\033[{palette['purple']}mx86_64", colored)
+
+
 class TerminalColorTests(unittest.TestCase):
     @patch.dict("os.environ", {"TERM": "xterm-256color", "NO_COLOR": ""})
     @patch.object(machines, "on_demand_products", return_value={})

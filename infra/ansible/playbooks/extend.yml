@@ -336,6 +336,9 @@
             mode: "u=rw,g=,o="
           no_log: true
 
+    - name: Read the session's hardware details
+      ansible.builtin.import_tasks: ../tasks/read-session-hardware.yml
+
     - name: Show the new deadline and session cost
       ansible.builtin.debug:
         msg:
@@ -343,6 +346,7 @@
           - >-
             {{ ('Session already extended. No more time added.' if extend_finalizing else 'Session extended.') | bench_color('success') }}
             `{{ bench_session_name }}` · AWS and the instance confirmed the new deadline.
+          - "{{ bench_session_outputs.instance_type | bench_color('value') }} · {{ bench_hardware_line }}"
           - "Deadline: {{ bench_deadline_display | bench_color('value') }}, {{ bench_time_left | bench_color('limit') }} left"
           - "{{ bench_cost_summary }}"
 

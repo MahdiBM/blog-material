@@ -100,6 +100,35 @@ class PreflightTests(unittest.TestCase):
                 else:
                     self.assertNotIn("being billed", output)
 
+    def test_status_reads_hardware_for_an_older_session_then_uses_the_saved_details(self):
+        session = {
+            "account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2a",
+            "instance_id": "i-bench", "instance_type": "c8g.metal-24xl", "public_ip": "192.0.2.1",
+            "hours": 2, "market": "on-demand", "hourly_price_usd": "1.25",
+            "deadline_unix": 1893459600, "deadline_calendar": "2030-01-01 01:00:00 UTC",
+        }
+        spec = {"type": session["instance_type"], "architectures": ["arm64"], "metal": True, "vcpus": 96, "memory": 196608}
+        self.responses.update({
+            "describe-instances": ["pending", None, None],
+            "describe-instance-types": [spec],
+            "get-products": {"PriceList": [json.dumps({"product": {"attributes": {
+                "instanceType": spec["type"], "physicalProcessor": "AWS Graviton4",
+            }}})]},
+        })
+        self.expected_arguments["describe-instance-types"] = ["--instance-types", spec["type"]]
+        self.expected_arguments["get-products"] = [spec["type"]]
+        for saved in (False, True):
+            with self.subTest(saved=saved):
+                if saved:
+                    (self.root / "hardware.json").write_text(json.dumps({**spec, "processor": "AWS Graviton4"}))
+                    del self.responses["describe-instance-types"], self.responses["get-products"]
+                output = self.run_playbook(
+                    "playbooks/status.yml", succeeds=True, bench_session_exists=True,
+                    bench_session_outputs=session, bench_session_dir=str(self.root),
+                )
+                self.assertIn("AWS Graviton4 · arm64 · 96 vCPUs · 192 GiB RAM · PMU: full", output)
+                self.assertLess(output.index("AWS Graviton4"), output.index("── TOTAL SESSION COST"))
+
     def test_pending_spot_session_shows_an_estimate_without_a_billing_notice(self):
         self.responses.update({"describe-instances": ["pending", None, None], "describe-spot-price-history": "0.0053"})
         self.expected_arguments["describe-spot-price-history"] = ["--availability-zone", "us-east-2c", "c9gd.medium"]

@@ -164,38 +164,28 @@
           ansible.builtin.import_tasks: ../tasks/check-login-expiry.yml
 
         - name: Describe the instance type
-          ansible.builtin.command:
-            argv:
-              - aws
-              - ec2
-              - describe-instance-types
-              - --profile
-              - "{{ bench_aws_profile }}"
-              - --instance-types
-              - "{{ up_instance_type }}"
-              - --output
-              - json
-          register: up_instance_type_description
-          changed_when: false
-          failed_when: false
+          ansible.builtin.import_tasks: ../tasks/read-instance-types.yml
+          vars:
+            instance_type: "{{ up_instance_type }}"
 
         - name: Require a known instance type
           ansible.builtin.assert:
             that:
-              - up_instance_type_description.rc == 0
+              - machines_descriptions.rc == 0
+              - machines_descriptions.stdout | from_json | length == 1
             fail_msg: |-
               Failed to describe the instance type '{{ up_instance_type }}' in region '{{ bench_region }}':
-              {{ up_instance_type_description.stderr }}
+              {{ machines_descriptions.stderr }}
               `make list-machines` shows the instance types available in {{ bench_region }}.
             quiet: true
 
         - name: Read the instance type's vCPUs and architectures
           ansible.builtin.set_fact:
-            up_burstable: "{{ up_instance_type_info.BurstablePerformanceSupported }}"
-            up_vcpus: "{{ up_instance_type_info.VCpuInfo.DefaultVCpus }}"
-            up_architectures: "{{ up_instance_type_info.ProcessorInfo.SupportedArchitectures }}"
+            up_burstable: "{{ up_instance_type_info.burstable }}"
+            up_vcpus: "{{ up_instance_type_info.vcpus }}"
+            up_architectures: "{{ up_instance_type_info.architectures }}"
           vars:
-            up_instance_type_info: "{{ (up_instance_type_description.stdout | from_json).InstanceTypes[0] }}"
+            up_instance_type_info: "{{ machines_descriptions.stdout | from_json | first }}"
 
         - name: Require arm64 or x86_64
           ansible.builtin.assert:
@@ -385,6 +375,9 @@
 
         - name: Record the architecture and On-Demand price
           ansible.builtin.set_fact:
+            bench_hardware: >-
+              {{ machines_descriptions.stdout | from_json | first
+                 | combine({'processor': up_products[0].product.attributes.physicalProcessor | default('-')}) }}
             up_architecture: "{{ 'arm64' if 'arm64' in up_architectures else 'x86_64' }}"
             up_hourly_price_usd: >-
               {{ up_prices[0] | regex_replace('0+$', '') | regex_replace('\.$', '') if '.' in up_prices[0] else up_prices[0] }}
@@ -437,6 +430,12 @@
               Could not create the session directory: {{ up_directory.stderr }}
               Check `make status` before retrying.
             quiet: true
+
+        - name: Save the instance specifications for session details
+          ansible.builtin.copy:
+            dest: "{{ bench_hardware_file }}"
+            content: "{{ bench_hardware | to_nice_json }}\n"
+            mode: "u=rw,g=,o="
 
         - name: Generate the session's SSH keys
           community.crypto.openssh_keypair:
@@ -539,6 +538,9 @@
   gather_facts: false
 
   tasks:
+    - name: Read the hardware details for the resumed session
+      ansible.builtin.import_tasks: ../tasks/read-session-hardware.yml
+
     - name: Show how to reach the instance
       ansible.builtin.debug:
         msg:
@@ -546,6 +548,7 @@
           - >-
             {{ 'Ready:' | bench_color('success') }} `{{ bench_session_name }}` · {{ bench_session_outputs.instance_type | bench_color('value') }}
             ({{ bench_session_outputs.market | title }} Instance) at {{ bench_session_outputs.public_ip | bench_color('value') }}
+          - "{{ bench_hardware_line }}"
           - "Connect: `{{ 'ssh' | bench_command }}`"
           - "Deadline: {{ bench_deadline_display | bench_color('value') }}, {{ bench_time_left | bench_color('limit') }} left"
           - "{{ bench_cost_summary }}"
