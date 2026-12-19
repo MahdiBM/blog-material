@@ -42,9 +42,11 @@
       no_log: true
       vars:
         ansible_callback_diy_runner_retry_msg: >-
-          {% set result = ansible_callback_diy.result.output %}  {{ 'InsufficientInstanceCapacity' | bench_color('warning') }} ·
+          {%- set result = ansible_callback_diy.result.output -%}
+          {%- set notice %}  {{ 'InsufficientInstanceCapacity' | bench_color('warning') }} ·
           EC2 has no capacity for {{ up_launch_target }} ·
-          next launch attempt {{ result.attempts }} in {{ up_capacity_delay }}s ({{ up_capacity_minutes }} min limit)
+          next launch attempt {{ result.attempts }} in {{ up_capacity_delay }}s
+          ({{ up_capacity_minutes }} min limit){%- endset -%}{{ notice | bench_live_message(bench_builder) }}
         ansible_callback_diy_runner_on_failed_msg: ""
   rescue:
     - name: launch-machine | Report why capacity retries stopped
@@ -56,6 +58,8 @@
           {{ ('Launch attempt ' ~ up_launch.attempts ~ ' failed.') | bench_color('warning') }} No time to retry within the {{ up_capacity_minutes }} min limit.
           {% endif %}
           Terraform allows up to {{ up_ec2_request_attempts }} attempts per EC2 request.
+      vars:
+        bench_live_progress: "{{ bench_builder }}"
       when: up_launch_code == 'InsufficientInstanceCapacity'
 
     - name: launch-machine | Clean up the failed launch
@@ -66,4 +70,5 @@
     msg: "{{ bench_billing_notice }}"
   vars:
     bench_billing_message: You're now being billed for it.
+    bench_live_progress: "{{ bench_builder }}"
   when: not ansible_check_mode

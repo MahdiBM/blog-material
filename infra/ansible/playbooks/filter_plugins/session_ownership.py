@@ -39,9 +39,20 @@ def bench_bootstrap_target(raw):
     return target
 
 
+def _builder_workspace_match(name):
+    if isinstance(name, str):
+        return re.fullmatch(r"ami-(?:builder-)?(arm|x86)-([0-9a-f]{12})", name)
+    return None
+
+
 def builder_workspace_id(name):
-    match = re.fullmatch(r"ami-(?:builder-)?(?:arm|x86)-([0-9a-f]{12})", name)
-    return match[1] if match else None
+    match = _builder_workspace_match(name)
+    return match[2] if match else None
+
+
+def builder_workspace_arch(name):
+    match = _builder_workspace_match(name)
+    return {"arm": "arm64", "x86": "x86_64"}[match[1]] if match else None
 
 
 def bench_scope_checks(resources, project, group, name, account, region):

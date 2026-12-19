@@ -1,25 +1,31 @@
+import fcntl
 import json
 import os
+import re
+import secrets
 import shlex
 import socket
+import stat
 import sys
-import tempfile
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 
 if __package__:
     from .options import stderr_text
     from .playbooks.filter_plugins.machines import additional_prices, bench_usd, positive_price
-    from .playbooks.filter_plugins.session_ownership import builder_workspace_id
+    from .playbooks.filter_plugins.session_ownership import builder_workspace_arch, builder_workspace_id
 else:
     from options import stderr_text
     from playbooks.filter_plugins.machines import additional_prices, bench_usd, positive_price
-    from playbooks.filter_plugins.session_ownership import builder_workspace_id
+    from playbooks.filter_plugins.session_ownership import builder_workspace_arch, builder_workspace_id
 
 
 ESTIMATED_RUN_MINUTES = 5
 ESTIMATED_STOPPED_MINUTES = 13
 ESTIMATED_SNAPSHOT_GIB = 11
+OPERATION_NAME = "operation.json"
+OPERATION_CONTEXT = ("account", "region", "profile", "owner", "pid")
 
 
 class MaintenanceError(Exception):
@@ -89,6 +95,8 @@ def preview(context, plan, rates, ssh_ip):
             hourly = Decimal(builder["hourly_price_usd"]) + disk + ip
             total += hourly
             lines.append(f"  Build {arch} from {plan['sources'][arch]} on {builder['instance_type']} · {size} GiB · ${bench_usd(hourly)}/h")
+        if len(actions) == 2:
+            lines.append("  Both builders will run in parallel.")
         build_cost = (total * ESTIMATED_RUN_MINUTES + disk * len(actions) * ESTIMATED_STOPPED_MINUTES) / 60
         lines.extend([
             f"  Estimated build cost · ~${bench_usd(build_cost)} including disk and public IPv4",
@@ -124,53 +132,242 @@ def preview(context, plan, rates, ssh_ip):
     print("\n".join(lines), flush=True)
 
 
-def read_operation(infra):
-    path = infra / ".amis" / "operation.json"
-    if path.parent.is_symlink() or path.is_symlink():
-        raise MaintenanceError(f"Cannot verify image maintenance through a symbolic link at {path}.")
+def _require_private(info, path, *, directory=False):
+    expected = stat.S_ISDIR if directory else stat.S_ISREG
+    if not expected(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        kind = "directory" if directory else "file"
+        raise MaintenanceError(f"Cannot verify interrupted maintenance. Use a private {kind} owned by the current user at {path}.")
+
+
+@contextmanager
+def _operation_directory(infra, *, create=False):
+    path = infra / ".amis"
     try:
-        operation = json.loads(path.read_bytes())
-        if (not all(isinstance(operation[key], str) and operation[key]
-                    for key in ("workspace", "account", "region", "profile", "owner", "build_id", "started_at"))
-                or builder_workspace_id(operation["workspace"]) != operation["build_id"]
-                or type(operation["pid"]) is not int or operation["pid"] < 1):
+        if create:
+            path.mkdir(mode=0o700, exist_ok=True)
+        try:
+            directory = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            if create:
+                raise
+            yield None
+            return
+        try:
+            _require_private(os.fstat(directory), path, directory=True)
+            yield directory
+        finally:
+            os.close(directory)
+    except OSError as error:
+        raise MaintenanceError(f"Cannot verify interrupted maintenance. Check {path / OPERATION_NAME}.\n{error}") from error
+
+
+@contextmanager
+def _operation_lock(infra, *, create=False):
+    with _operation_directory(infra, create=create) as directory:
+        if directory is None:
+            yield None
+            return
+        lock_name = "operation.lock"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(lock_name, flags, 0o600, dir_fd=directory), "wb") as handle:
+            _require_private(os.fstat(handle.fileno()), infra / ".amis" / lock_name)
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield directory
+
+
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def _valid_pid(value):
+    return type(value) is int and 0 < value < 2**31
+
+
+def _validated_operation(operation):
+    context = {key: operation[key] for key in OPERATION_CONTEXT}
+    if (not re.fullmatch(r"[0-9]{12}", context["account"])
+            or not re.fullmatch(r"[a-z]{2}(?:-[a-z0-9]+)+-[0-9]+", context["region"])
+            or not all(isinstance(context[key], str) and context[key].isprintable() and context[key].strip()
+                       for key in ("profile", "owner"))
+            or not _valid_pid(context["pid"])):
+        raise ValueError
+    if "attempts" in operation:
+        attempts = operation["attempts"]
+        if operation.keys() - {*OPERATION_CONTEXT, "attempts"} or not isinstance(attempts, dict) or not attempts:
             raise ValueError
-        return operation
+    else:
+        attempt = {key: value for key, value in operation.items() if key not in OPERATION_CONTEXT}
+        attempt.setdefault("active", True)
+        attempts = {builder_workspace_arch(attempt["workspace"]): attempt}
+    build_ids, process_groups = set(), set()
+    for arch, attempt in attempts.items():
+        workspace, build_id = attempt["workspace"], attempt["build_id"]
+        started_at = attempt["started_at"]
+        if (arch is None or builder_workspace_arch(workspace) != arch or builder_workspace_id(workspace) != build_id
+                or build_id in build_ids or type(attempt["active"]) is not bool
+                or type(attempt.get("temporary_workspace", False)) is not bool
+                or not isinstance(started_at, str) or not started_at.isprintable()
+                or datetime.fromisoformat(started_at).utcoffset() is None
+                or attempt.keys() - {"workspace", "build_id", "started_at", "active", "temporary_workspace", "process_group"}):
+            raise ValueError
+        build_ids.add(build_id)
+        if "process_group" in attempt:
+            group_id = attempt["process_group"]
+            if not attempt["active"] or not _valid_pid(group_id) or group_id in process_groups:
+                raise ValueError
+            process_groups.add(group_id)
+    return {**context, "attempts": attempts}
+
+
+def _read_operation(infra, directory):
+    if directory is None:
+        return None
+    path = infra / ".amis" / OPERATION_NAME
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(OPERATION_NAME, flags, dir_fd=directory), "rb") as handle:
+            _require_private(os.fstat(handle.fileno()), path)
+            return _validated_operation(json.load(handle, object_pairs_hook=_unique_object))
     except FileNotFoundError:
         return None
-    except (ValueError, TypeError, KeyError) as error:
+    except (ValueError, TypeError, KeyError, RecursionError) as error:
         raise MaintenanceError(f"Cannot verify interrupted maintenance. Check {path}.") from error
 
 
-def record_operation(infra, context, workspace, build_id):
-    path = infra / ".amis" / "operation.json"
-    if read_operation(infra):
-        raise MaintenanceError("Run `make bootstrap` to recover the previous AMI build before starting another.")
-    path.parent.mkdir(mode=0o700, exist_ok=True)
-    operation = {
-        **context, "workspace": workspace, "build_id": build_id, "pid": os.getpid(),
-        "owner": socket.gethostname(), "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
-    }
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        stream.write(json.dumps(operation).encode())
-    os.replace(stream.name, path)
+def read_operations(infra):
+    with _operation_directory(infra) as directory:
+        operation = _read_operation(infra, directory)
+    if operation is None:
+        return {}
+    context = {key: operation[key] for key in OPERATION_CONTEXT}
+    return {attempt["workspace"]: {**context, **attempt} for attempt in operation["attempts"].values()}
+
+
+def _write_operation(directory, operation):
+    name = f".operation-{secrets.token_hex(8)}"
+    with os.fdopen(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory), "wb") as handle:
+        try:
+            handle.write(json.dumps(operation).encode() + b"\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+            os.replace(name, OPERATION_NAME, src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            try:
+                os.unlink(name, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+    os.fsync(directory)
+
+
+def record_operations(infra, context, attempts):
+    with _operation_lock(infra, create=True) as directory:
+        if _read_operation(infra, directory) is not None:
+            raise MaintenanceError("Run `make bootstrap` to recover the previous AMI build before starting another.")
+        try:
+            started_at = datetime.now(UTC).isoformat(timespec="seconds")
+            temporary = {"temporary_workspace": context["temporary_workspace"]} if "temporary_workspace" in context else {}
+            operation = {
+                **{key: context[key] for key in ("account", "region", "profile")},
+                "owner": socket.gethostname(), "pid": os.getpid(),
+                "attempts": {arch: {**attempt, **temporary, "started_at": started_at, "active": True}
+                             for arch, attempt in attempts.items()},
+            }
+            operation = _validated_operation(operation)
+        except (ValueError, TypeError, KeyError, AttributeError) as error:
+            raise MaintenanceError("Cannot record maintenance without valid builder identities and AWS settings.") from error
+        _write_operation(directory, operation)
+
+
+def _edit_attempt(infra, build_id, *, finish=False, process_group=None):
+    with _operation_lock(infra) as directory:
+        operation = _read_operation(infra, directory)
+        attempts = operation["attempts"] if operation else {}
+        arch = next((arch for arch, attempt in attempts.items() if attempt["build_id"] == build_id), None)
+        if arch is None:
+            if process_group is not None:
+                raise MaintenanceError(f"Cannot record a process group for missing build {build_id}.")
+            return
+        attempt = attempts[arch]
+        current = {**operation, **attempt}
+        owns_attempt = (operation["owner"], operation["pid"]) == (socket.gethostname(), os.getpid())
+        if process_group is not None:
+            if not owns_attempt or not attempt["active"]:
+                raise MaintenanceError("Only the build controller can record a process group for an active build.")
+            if attempt.get("process_group") == process_group:
+                return
+            if any(entry.get("process_group") == process_group for entry in attempts.values()):
+                raise MaintenanceError("The process group belongs to a different build.")
+            _require_group_stopped(current)
+            attempt["process_group"] = process_group
+        elif finish:
+            if owns_attempt:
+                _require_group_stopped(current)
+            else:
+                require_inactive(current)
+            del attempts[arch]
+        elif attempt["active"]:
+            if not owns_attempt:
+                raise MaintenanceError("Only the build controller can mark its workspace inactive.")
+            _require_group_stopped(current)
+            attempt["active"] = False
+            attempt.pop("process_group", None)
+        else:
+            return
+        if attempts:
+            _write_operation(directory, operation)
+        else:
+            os.unlink(OPERATION_NAME, dir_fd=directory)
+            os.fsync(directory)
 
 
 def finish_operation(infra, build_id):
-    operation = read_operation(infra)
-    if operation and operation["build_id"] == build_id:
-        (infra / ".amis" / "operation.json").unlink()
+    _edit_attempt(infra, build_id, finish=True)
+
+
+def deactivate_operation(infra, build_id):
+    _edit_attempt(infra, build_id)
+
+
+def record_process_group(infra, build_id, group_id):
+    if not _valid_pid(group_id):
+        raise MaintenanceError("Cannot record an invalid builder process group.")
+    _edit_attempt(infra, build_id, process_group=group_id)
 
 
 def describe_operation(operation):
     return (f"Image build {operation['build_id']} · {operation['workspace']} · {operation['owner']} "
-            f"(PID {operation['pid']}) · started {operation['started_at']}")
+            f"(PID {operation['pid']}) · started {operation['started_at']}"
+            + (" · inactive" if operation.get("active") is False else ""))
+
+
+def _require_group_stopped(operation):
+    if "process_group" not in operation:
+        return
+    group_id = operation["process_group"]
+    description = describe_operation(operation)
+    try:
+        os.killpg(group_id, 0)
+    except ProcessLookupError:
+        return
+    except OSError as error:
+        raise MaintenanceError(f"{description}\nCannot verify whether builder process group {group_id} has stopped.") from error
+    raise MaintenanceError(f"{description}\nBuilder process group {group_id} is still running. Wait for it to finish before retrying.")
 
 
 def require_inactive(operation):
-    if operation and operation["owner"] == socket.gethostname():
-        try:
-            os.kill(operation["pid"], 0)
-        except ProcessLookupError:
-            return
-        raise MaintenanceError(f"{describe_operation(operation)}\nThe previous build process is still running. Wait for it to finish before retrying.")
+    if not operation or operation.get("active") is False:
+        return
+    description = describe_operation(operation)
+    if operation["owner"] != socket.gethostname():
+        raise MaintenanceError(f"{description}\nCannot verify whether the previous build process has stopped. Retry from its host.")
+    try:
+        os.kill(operation["pid"], 0)
+    except ProcessLookupError:
+        _require_group_stopped(operation)
+        return
+    except OSError as error:
+        raise MaintenanceError(f"{description}\nCannot verify whether the previous build process has stopped.") from error
+    raise MaintenanceError(f"{description}\nThe previous build process is still running. Wait for it to finish before retrying.")

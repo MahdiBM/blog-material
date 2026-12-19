@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import yaml
 
+from infra.ansible.builder import PROGRESS_MARKER
 from infra.tests.test_offers import price_list
 
 
@@ -518,6 +519,23 @@ class PreflightTests(unittest.TestCase):
                 output = self.run_playbook("playbooks/check-bootstrap.yml", succeeds=False, bootstrap_action="bootstrap")
                 self.assertIn(f"make aws ARGS='{command}'", output)
 
+    def test_builder_marks_login_expiry_warnings(self):
+        playbook = self.root / "login-expiry.yml"
+        playbook.write_text(
+            "- hosts: localhost\n  gather_facts: false\n  tasks:\n"
+            f"    - ansible.builtin.include_tasks: {ANSIBLE}/tasks/check-login-expiry.yml\n"
+        )
+        marker = PROGRESS_MARKER.decode()
+        for sessions, warning in (({"error": "AccessDenied\nRaw response"}, "without verifying"),
+                                  ([0, 32503680000], "expire in less than 30 minutes")):
+            with self.subTest(warning=warning), patch.dict(os.environ, BENCH_BUILDER_PROGRESS=marker):
+                self.responses["list-sessions"] = sessions
+                output = self.run_playbook(playbook, succeeds=True, bench_builder=True)
+                notices = [json.loads(line[len(marker):]) for line in output.splitlines() if line.startswith(marker)]
+                self.assertEqual(len(notices), 1, output)
+                self.assertIn(warning, notices[0])
+                self.assertNotIn("Raw response", output)
+
     def test_bootstrap_requires_a_default_vpc(self):
         self.responses["describe-vpcs"] = []
         output = self.run_playbook("playbooks/check-bootstrap.yml", succeeds=False, bootstrap_action="bootstrap")
@@ -1011,6 +1029,26 @@ esac
         self.assertIn("You're now being billed for it.", output)
         self.assertNotIn("Cleaning up the failed launch", output)
         self.assertTrue((self.root / "session").exists())
+
+    def test_builder_launch_marks_capacity_and_billing_notices(self):
+        marker = PROGRESS_MARKER.decode()
+        with patch.dict(os.environ, BENCH_BUILDER_PROGRESS=marker):
+            output, calls = self.run_launch(later_error="", succeeds=True, bench_builder=True)
+        notices = [json.loads(line[len(marker):]) for line in output.splitlines() if line.startswith(marker)]
+        self.assertEqual(calls.count("apply"), 2, output)
+        self.assertEqual(len(notices), 2, output)
+        self.assertIn("next launch attempt 2", notices[0])
+        self.assertIn("You're now being billed for it.", notices[1])
+
+    def test_builder_launch_reports_quota_before_retry_advice(self):
+        quota_error = "Error: creating EC2 Instance: operation error EC2: RunInstances, api error VcpuLimitExceeded: quota exceeded"
+        with patch.dict(os.environ, BENCH_BUILDER_PROGRESS=PROGRESS_MARKER.decode()):
+            output, calls = self.run_launch(market="on-demand", apply_error=quota_error,
+                                            bench_builder=True, up_standard_instance=True, up_vcpus=2)
+        self.assertEqual(calls.count("apply"), 1, output)
+        self.assertLess(output.index("VcpuLimitExceeded"), output.index("make check-quota"))
+        self.assertLess(output.index("make check-quota"), output.index("You can retry the build with `make bootstrap`."))
+        self.assertNotIn("Unrelated Terraform stdout", output)
 
     def test_launch_reports_when_the_deadline_stops_capacity_retries(self):
         output, calls = self.run_launch(

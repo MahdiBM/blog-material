@@ -22,7 +22,7 @@ Infrastructure setup, primarily to manually run the benchmarks of the repo on di
 Read the sections below for more accurate info, but in short, it'll go like this for most people:
 - You ensure you have the [Requirements](#requirements).
 - You run [Installation](#installation), confirm a few things, and wait ~45 minutes to finish.
-  - This adds a constant monthly cost of ~$1-1.5 to your account.
+  - This adds a constant monthly cost of ~$1 to your account.
   - [Uninstallation](#uninstallation) option is also supported.
 - You then have to wait for AWS to accept quota increase and turn on your allocation tags.
 - After the wait is done, you run benchmark instances, ssh into them, then down them.
@@ -81,8 +81,8 @@ Then:
 make bootstrap
 ```
 
-- Expect ~$0.015 or so of costs to build both [preconfigured images](#preconfigured-images) and ~$1.1/month or so to store them.
-  - Also expect ~45 minutes of run-time when it's rebuilding both images, in the first run.
+- Expect ~$0.015 or so of costs to build both [preconfigured images](#preconfigured-images) and ~$1/month or so to store them.
+  - Also expect ~22 minutes of run-time when it's rebuilding both images (e.g. in the first run).
 - Confirm the SNS subscription email sent to the address in `config.local.json` before the AMI builds start.
   - If `make bootstrap` stops waiting for confirmation, re-run it after confirming the subscription.
 - `make bootstrap` and `make unbootstrap` accept Terraform options after `--` in `ARGS`.
@@ -121,7 +121,7 @@ Based on the CPUs in AWS bare-metal instances, a quota of at least 96 CPUs is re
 
 ### Preconfigured Images
 
-- `make bootstrap` builds two private AMIs in your region, one for x86_64 and one for arm64.
+- `make bootstrap` builds two private AMIs in parallel in your region, one for x86_64 and one for arm64.
   - The builders install Swift and the benchmark tools, apply the kernel settings and reboot if necessary.
   - This saves a reboot on bare-metal instances that can take 10+ minutes.
 - `make up` requires both images to be up to date before launching a new instance.

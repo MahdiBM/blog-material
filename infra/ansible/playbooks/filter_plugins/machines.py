@@ -305,8 +305,12 @@ def launch_command(name, palette):
     return prefix + machine_name(name, palette) + suffix
 
 
+def architecture_color(arch):
+    return "cyan" if arch == "arm64" else "purple"
+
+
 def processor_colors(arch, cpu):
-    arch_color = "cyan" if arch == "arm64" else "purple"
+    arch_color = architecture_color(arch)
     vendor = re.search(r"\b(intel|amd)\b", cpu, re.IGNORECASE)
     cpu_color = PROCESSOR_COLORS[vendor[0].lower()] if vendor else arch_color
     return arch_color, cpu_color

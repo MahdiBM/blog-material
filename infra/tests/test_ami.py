@@ -3,7 +3,9 @@ import json
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,12 +20,18 @@ X86 = "x86_64"
 ARM = "arm64"
 SOURCES = {X86: "ami-00000001", ARM: "ami-00000002"}
 BUILD_ID = "fadedbed0123"
-INSTANCE_ID = "i-00000001"
+ARM_BUILD_ID = "eeda00000000"
+INSTANCE_ID = f"i-{BUILD_ID.zfill(17)}"
 ROOT = "/dev/sda1"
 
 
 def aws_tags(values):
     return [{"Key": key, "Value": value} for key, value in values.items()]
+
+
+def filtered(resources, args):
+    expected = dict(arg.removeprefix("Name=tag:").split(",Values=", 1) for arg in args if arg.startswith("Name=tag:"))
+    return [item for item in resources if ami.owns_tags(item, expected)]
 
 
 def aws_operation_error(action, code):
@@ -58,15 +66,26 @@ class ImageTests(unittest.TestCase):
         self.grants = {}
         self.extra_references = set()
         self.mutations = []
+        self.capture_calls = []
         self.source_reads = []
         self.snapshot_failure = False
-        self.lost_reply = False
-        self.capture_state = "available"
+        self.lost_replies = set()
+        self.capture_states = {}
+        self.capture_errors = {}
+        self.before_create = {}
+        self.capture_index = 100
+        self.aws_lock = threading.RLock()
         self.enterContext(patch.object(self.images, "aws", side_effect=self.aws))
         self.enterContext(patch.object(ami, "BACKOFF", (0, 0)))
         self.enterContext(patch.object(ami, "CAPTURE_BACKOFF", (0, 0)))
 
     def aws(self, service, action, *args, mutation=False):
+        if action == "create-image" and args[1] in self.before_create:
+            self.before_create[args[1]]()
+        with self.aws_lock:
+            return copy.deepcopy(self.aws_response(service, action, *args, mutation=mutation))
+
+    def aws_response(self, service, action, *args, mutation=False):
         if mutation:
             self.mutations.append(action)
         if (service, action) == ("sts", "get-caller-identity"):
@@ -88,23 +107,22 @@ class ImageTests(unittest.TestCase):
             if any(arg.startswith("Name=name,Values=") for arg in args):
                 name = next(arg.split("=", 2)[2] for arg in args if arg.startswith("Name=name,Values="))
                 return {"Images": [item for item in self.owned_images.values() if item["Name"] == name]}
-            return {"Images": list(self.owned_images.values())}
+            return {"Images": filtered(self.owned_images.values(), args)}
         if action == "describe-snapshots":
             if "--snapshot-ids" in args:
                 snapshot = self.snapshots.get(args[args.index("--snapshot-ids") + 1])
                 return {"Snapshots": [snapshot] if snapshot else []}
-            for arg in args:
-                if arg.startswith(f"Name=tag:{ami.PROJECT}-build-id,Values="):
-                    return {"Snapshots": [item for item in self.snapshots.values()
-                                          if ami.tags(item)[f"{ami.PROJECT}-build-id"] == arg.split("=")[-1]]}
-            return {"Snapshots": list(self.snapshots.values())}
+            return {"Snapshots": filtered(self.snapshots.values(), args)}
         if action == "describe-image-attribute":
             return {"LaunchPermissions": self.grants.get(args[1], [])}
         if action == "describe-snapshot-attribute":
             return {"CreateVolumePermissions": self.grants.get(args[1], [])}
         if action == "describe-instances":
-            instances = (list(self.builders.values()) if "--instance-ids" not in args else
-                         [self.builders[args[args.index("--instance-ids") + 1]]])
+            if "--instance-ids" in args:
+                instance = self.builders.get(args[args.index("--instance-ids") + 1])
+                instances = [instance] if instance else []
+            else:
+                instances = filtered((item for item in self.builders.values() if item["State"]["Name"] != "terminated"), args)
             return {"Reservations": [{"OwnerId": ACCOUNT, "Instances": instances}]}
         if action == "describe-volumes":
             return {"Volumes": [{"VolumeId": args[1], "Encrypted": True, "Size": ami.BUILDER_VOLUME_GIB, "VolumeType": "gp3"}]}
@@ -112,11 +130,16 @@ class ImageTests(unittest.TestCase):
             self.builders[args[1]]["State"]["Name"] = "stopped"
             return {}
         if action == "create-image":
-            entry = self.images.state()["pending"]
+            instance_id = args[1]
+            self.capture_calls.append(instance_id)
+            [entry] = [item for item in self.images.state()["pending"].values() if item["instance_id"] == instance_id]
             self.assertEqual(entry["phase"], "creating")
-            self.assertEqual(self.builders[args[1]]["State"]["Name"], "stopped")
-            image_id, _ = self.install(entry, state=self.capture_state)
-            if self.lost_reply:
+            self.assertEqual(self.builders[instance_id]["State"]["Name"], "stopped")
+            if code := self.capture_errors.get(instance_id):
+                detail = f"An error occurred ({code}) when calling the CreateImage operation"
+                raise ami.AwsError(action, ACCOUNT, REGION, detail)
+            image_id, _ = self.install(entry, state=self.capture_states.get(instance_id, "available"))
+            if instance_id in self.lost_replies:
                 raise ami.AwsError(action, ACCOUNT, REGION, "connection dropped")
             return {"ImageId": image_id}
         if action == "deregister-image":
@@ -139,35 +162,54 @@ class ImageTests(unittest.TestCase):
         self.fail(f"unexpected AWS call {service} {action} {args}")
 
     def install(self, entry, *, state="available"):
-        index = len(self.owned_images) + 100
-        image_id, snapshot_id = f"ami-{index:08x}", f"snap-{index:08x}"
-        image = metadata(entry["architecture"], ami.BUILDER_VOLUME_GIB)
-        ami.root_device(image)["SnapshotId"] = snapshot_id
-        shared_tags = aws_tags(self.images.capture_tags(entry))
-        arch = "x86" if entry["architecture"] == X86 else "arm"
-        self.owned_images[image_id] = {**image, "Name": f"{ami.PROJECT}-ami-{arch}-{entry['build_id']}",
-                                      "ImageId": image_id, "OwnerId": ACCOUNT, "Public": False, "State": state,
-                                      "SourceImageId": entry["source"]["id"], "SourceImageRegion": REGION, "Tags": shared_tags}
-        self.snapshots[snapshot_id] = {"SnapshotId": snapshot_id, "OwnerId": ACCOUNT, "Encrypted": True,
-                                      "VolumeSize": ami.BUILDER_VOLUME_GIB, "State": "completed", "Progress": "100%", "Tags": shared_tags}
-        return image_id, snapshot_id
+        with self.aws_lock:
+            index = self.capture_index
+            self.capture_index += 1
+            image_id, snapshot_id = f"ami-{index:08x}", f"snap-{index:08x}"
+            image = metadata(entry["architecture"], ami.BUILDER_VOLUME_GIB)
+            ami.root_device(image)["SnapshotId"] = snapshot_id
+            shared_tags = aws_tags(self.images.capture_tags(entry))
+            arch = "x86" if entry["architecture"] == X86 else "arm"
+            self.owned_images[image_id] = {**image, "Name": f"{ami.PROJECT}-ami-{arch}-{entry['build_id']}",
+                                          "ImageId": image_id, "OwnerId": ACCOUNT, "Public": False, "State": state,
+                                          "SourceImageId": entry["source"]["id"], "SourceImageRegion": REGION, "Tags": shared_tags}
+            self.snapshots[snapshot_id] = {"SnapshotId": snapshot_id, "OwnerId": ACCOUNT, "Encrypted": True,
+                                          "VolumeSize": ami.BUILDER_VOLUME_GIB, "State": "completed", "Progress": "100%", "Tags": shared_tags}
+            return image_id, snapshot_id
+
+    def attempts(self, plan, **build_ids):
+        defaults = {X86: BUILD_ID, ARM: ARM_BUILD_ID}
+        attempts = {}
+        for arch in plan["build"]:
+            build_id = build_ids.get(arch, defaults[arch])
+            attempts[arch] = {"build_id": build_id, "workspace": ami.builder_name(arch, build_id)}
+        return attempts
 
     def begin(self, arch=X86, build_id=BUILD_ID):
         plan = self.images.plan()
-        workspace = f"ami-builder-{'x86' if arch == X86 else 'arm'}-{build_id}"
-        image = self.images.begin(arch, plan, build_id, workspace)
-        self.assert_pins(image, arch)
-        entry = self.images.state()["pending"]
-        builder = metadata(arch, plan["root_volume_size_gib"])
-        ami.root_device(builder).update({"VolumeId": "vol-00000001", "DeleteOnTermination": True})
-        self.builders[INSTANCE_ID] = {**builder, "ImageId": plan["sources"][arch], "InstanceId": INSTANCE_ID,
-                                      "State": {"Name": "running"}, "Tags": aws_tags(self.images.builder_tags(entry))}
+        attempts = self.attempts(plan, **{arch: build_id})
+        selection = self.images.begin(plan, attempts)
+        self.images.cancel_reservations({key: entry for key, entry in attempts.items() if key != arch})
+        self.assert_pins(selection[arch], arch)
+        self.add_builder(self.images.state()["pending"][arch], plan)
         return plan
+
+    def add_builder(self, entry, plan):
+        arch = entry["architecture"]
+        suffix = entry["build_id"].zfill(17)
+        instance_id = f"i-{suffix}"
+        builder = metadata(arch, plan["root_volume_size_gib"])
+        ami.root_device(builder).update({"VolumeId": f"vol-{suffix}", "DeleteOnTermination": True})
+        with self.aws_lock:
+            self.builders[instance_id] = {**builder, "ImageId": plan["sources"][arch], "InstanceId": instance_id,
+                                          "State": {"Name": "running"}, "Tags": aws_tags(self.images.builder_tags(entry))}
+        return instance_id
 
     def publish(self, arch=X86, build_id=BUILD_ID):
         plan = self.begin(arch, build_id)
-        candidate = self.images.capture(arch, plan, build_id, INSTANCE_ID)
-        del self.builders[INSTANCE_ID]
+        instance_id = f"i-{build_id.zfill(17)}"
+        candidate = self.images.capture(arch, plan, build_id, instance_id)
+        del self.builders[instance_id]
         self.images.publish(arch, plan, build_id)
         return candidate
 
@@ -178,6 +220,266 @@ class ImageTests(unittest.TestCase):
 
     def write_swift_defaults(self, **overrides):
         self.defaults_file.write_text(safe_dump({**self.defaults, **overrides}, sort_keys=False))
+
+    def begin_pair(self):
+        plan = self.images.plan()
+        self.images.begin(plan, self.attempts(plan))
+        pending = self.images.state()["pending"]
+        instances = {arch: self.add_builder(entry, plan) for arch, entry in pending.items()}
+        return plan, pending, instances
+
+    def test_reservations_recheck_both_architectures_after_approval(self):
+        plan = self.images.plan()
+        attempts = self.attempts(plan)
+        with self.assertRaisesRegex(ami.ImageError, "approved AMI plan"):
+            self.images.begin(plan, {X86: attempts[X86]})
+        duplicate = {**attempts, ARM: {"build_id": BUILD_ID, "workspace": ami.builder_name(ARM, BUILD_ID)}}
+        with self.assertRaisesRegex(ami.ImageError, "approved AMI plan"):
+            self.images.begin(plan, duplicate)
+        self.defaults["install_swift__swiftly_sha256"][ARM] = "a" * 64
+        self.write_swift_defaults()
+        with self.assertRaisesRegex(ami.ImageError, "changed after preflight"):
+            self.images.begin(plan, attempts)
+        self.assertEqual(self.images.state()["pending"], {})
+
+    def test_competing_reservations_cannot_overwrite_the_winning_pair(self):
+        plan = self.images.plan()
+        attempts = [self.attempts(plan), self.attempts(plan, x86_64="111111111111", arm64="222222222222")]
+        barrier = threading.Barrier(2, timeout=5)
+        inspect = self.images.plan
+
+        def review():
+            current = inspect()
+            barrier.wait()
+            return current
+
+        def reserve(pair):
+            try:
+                return self.images.begin(plan, pair)
+            except ami.ImageError as error:
+                self.assertIn("changed after preflight", str(error))
+                return None
+
+        with patch.object(self.images, "plan", side_effect=review), ThreadPoolExecutor(max_workers=2) as workers:
+            outcomes = list(workers.map(reserve, attempts))
+        [winner] = [pair for pair, outcome in zip(attempts, outcomes) if outcome]
+        [loser] = [pair for pair, outcome in zip(attempts, outcomes) if outcome is None]
+        self.images.cancel_reservations(loser)
+        pending = self.images.state()["pending"]
+        self.assertEqual({arch: entry["build_id"] for arch, entry in pending.items()},
+                         {arch: attempt["build_id"] for arch, attempt in winner.items()})
+        self.images.update(winner[ARM]["build_id"], phase="creating")
+        self.images.cancel_reservations(winner)
+        self.assertEqual(list(self.images.state()["pending"]), [ARM])
+        self.assertEqual(self.mutations, [])
+
+    def check_overlapping_captures(self, first, second):
+        plan, pending, instances = self.begin_pair()
+        both_creating = threading.Barrier(2, timeout=5)
+        release_second = threading.Event()
+        self.before_create[instances[first]] = both_creating.wait
+
+        def wait_for_publication():
+            both_creating.wait()
+            self.assertTrue(release_second.wait(5))
+
+        self.before_create[instances[second]] = wait_for_publication
+
+        def capture(arch):
+            build_id = pending[arch]["build_id"]
+            candidate = self.images.capture(arch, plan, build_id, instances[arch])
+            with self.aws_lock:
+                del self.builders[instances[arch]]
+            self.images.publish(arch, plan, build_id)
+            return candidate
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            earlier = workers.submit(capture, first)
+            later = workers.submit(capture, second)
+            try:
+                first_image = earlier.result(timeout=5)
+                progress = self.images.plan(destroy=True)
+                self.assertEqual(progress["active"], {first: first_image["image_id"]})
+                self.assertEqual(list(progress["pending"]), [second])
+                self.assertEqual(progress["pending"][second]["phase"], "creating")
+                self.assertEqual(progress["pending"][second]["instance_id"], instances[second])
+                self.assertEqual(progress["delete"], [])
+                with self.assertRaisesRegex(ami.ImageError, "changed after preflight"):
+                    self.images.retire(progress)
+            finally:
+                release_second.set()
+            second_image = later.result(timeout=5)
+        self.assertNotEqual(first_image["image_id"], second_image["image_id"])
+        self.assertNotEqual(first_image["snapshot_id"], second_image["snapshot_id"])
+        self.assertEqual(self.images.plan()["pending"], {})
+        self.assertEqual(self.images.plan()["build"], [])
+        self.assertCountEqual(self.capture_calls, instances.values())
+
+    def test_x86_publishes_while_arm_is_still_capturing(self):
+        self.check_overlapping_captures(X86, ARM)
+
+    def test_arm_publishes_while_x86_is_still_capturing(self):
+        self.check_overlapping_captures(ARM, X86)
+
+    def test_rejected_capture_clears_only_its_builder_and_the_next_plan_retries_it(self):
+        plan, pending, instances = self.begin_pair()
+        self.capture_errors[instances[X86]] = "UnauthorizedOperation"
+        with self.assertRaisesRegex(ami.AwsError, "UnauthorizedOperation"):
+            self.images.capture(X86, plan, BUILD_ID, instances[X86])
+        del self.builders[instances[X86]]
+        self.assertTrue(self.images.clear_uncaptured(BUILD_ID, workspace=pending[X86]["workspace"]))
+        self.assertEqual(self.images.state()["pending"], {ARM: pending[ARM]})
+        arm = self.images.capture(ARM, plan, ARM_BUILD_ID, instances[ARM])
+        del self.builders[instances[ARM]]
+        self.images.publish(ARM, plan, ARM_BUILD_ID)
+        retry = self.images.plan()
+        self.assertEqual(retry["build"], [X86])
+        self.assertEqual(retry["active"], {ARM: arm["image_id"]})
+
+    def test_discard_removes_only_the_confirmed_attempt_while_its_sibling_is_live(self):
+        plan, pending, instances = self.begin_pair()
+        x86 = self.images.capture(X86, plan, BUILD_ID, instances[X86])
+        del self.builders[instances[X86]]
+        approved = self.images.plan(destroy=True)["pending"][X86]
+        self.images.recover(BUILD_ID, discard=approved)
+        self.assertEqual(self.images.state()["pending"], {ARM: pending[ARM]})
+        self.assertIn(instances[ARM], self.builders)
+        self.assertNotIn(x86["image_id"], self.owned_images)
+        self.assertNotIn(x86["snapshot_id"], self.snapshots)
+
+    def test_inventory_and_permissions_reject_an_instance_with_clashing_ownership(self):
+        _, pending, instances = self.begin_pair()
+        self.builders[instances[ARM]]["Architecture"] = X86
+        with self.assertRaisesRegex(ami.ImageError, "without a matching local build record"):
+            self.images.plan()
+        with self.assertRaisesRegex(ami.ImageError, "does not match the local record"):
+            self.images.check_builder_permissions(ARM, pending[ARM]["build_id"], instances[ARM])
+        self.assertEqual(self.mutations, [])
+
+    def test_legacy_pending_record_is_preserved_until_an_edit_upgrades_it(self):
+        self.begin()
+        del self.builders[INSTANCE_ID]
+        value = self.images.state()
+        entry = value["pending"][X86]
+        entry["workspace"] = f"ami-x86-{BUILD_ID}"
+        legacy = json.dumps({**value, "version": 1, "pending": entry})
+        self.images.record.write_text(legacy)
+        self.assertEqual(self.images.state()["pending"], {X86: entry})
+        self.assertEqual(self.images.plan()["pending"], {X86: entry})
+        self.assertEqual(self.images.record.read_text(), legacy)
+        self.assertTrue(self.images.clear_uncaptured(BUILD_ID, workspace=entry["workspace"]))
+        self.assertEqual(json.loads(self.images.record.read_text())["version"], 2)
+        self.assertEqual(self.images.state()["pending"], {})
+
+    def test_cancellation_during_snapshot_polling_preserves_the_capture_for_recovery(self):
+        plan = self.begin()
+        self.capture_states[INSTANCE_ID] = "pending"
+        cancel = threading.Event()
+        notices = []
+
+        def progress(message):
+            notices.append(message)
+            cancel.set()
+
+        with patch.object(ami, "CAPTURE_BACKOFF", (0, 60)), self.assertRaises(KeyboardInterrupt):
+            self.images.capture(X86, plan, BUILD_ID, INSTANCE_ID, cancel=cancel, progress=progress)
+        self.assertEqual(notices, ["Creating snapshot · 100%"])
+        pending = self.images.state()["pending"][X86]
+        self.assertEqual(pending["phase"], "creating")
+        self.owned_images[pending["image_id"]]["State"] = "available"
+        del self.builders[INSTANCE_ID]
+        self.images.recover(BUILD_ID)
+        self.assertEqual(self.capture_calls, [INSTANCE_ID])
+        self.assertEqual(self.images.plan()["active"], {X86: pending["image_id"]})
+
+    def test_cancellation_after_stop_request_prevents_image_creation(self):
+        plan = self.begin()
+        cancel = threading.Event()
+
+        def request(service, action, *args, **options):
+            result = self.aws(service, action, *args, **options)
+            if action == "stop-instances":
+                cancel.set()
+            return result
+
+        with patch.object(self.images, "aws", side_effect=request), self.assertRaises(KeyboardInterrupt):
+            self.images.capture(X86, plan, BUILD_ID, INSTANCE_ID, cancel=cancel)
+        self.assertEqual(self.mutations, ["stop-instances"])
+        self.assertEqual(self.images.state()["pending"][X86]["phase"], "cleaned")
+
+    def test_cancellation_after_creating_marker_clears_without_image_creation(self):
+        plan = self.begin()
+        cancel = threading.Event()
+        update = self.images.update
+
+        def cancel_after_write(*args, **kwargs):
+            entry = update(*args, **kwargs)
+            if kwargs.get("phase") == "creating":
+                cancel.set()
+            return entry
+
+        with patch.object(self.images, "update", side_effect=cancel_after_write), self.assertRaises(KeyboardInterrupt):
+            self.images.capture(X86, plan, BUILD_ID, INSTANCE_ID, cancel=cancel)
+        self.assertEqual(self.mutations, ["stop-instances"])
+        self.assertEqual(self.images.state()["pending"][X86]["phase"], "cleaned")
+        del self.builders[INSTANCE_ID]
+        self.assertTrue(self.images.clear_uncaptured(BUILD_ID))
+
+    def test_cancellation_preserves_a_definitive_create_rejection(self):
+        plan = self.begin()
+        cancel = threading.Event()
+        self.capture_errors[INSTANCE_ID] = "UnauthorizedOperation"
+
+        def cancel_on_rejection(service, action, *args, **options):
+            try:
+                return self.aws(service, action, *args, **options)
+            except ami.AwsError:
+                cancel.set()
+                raise
+
+        with patch.object(self.images, "aws", side_effect=cancel_on_rejection):
+            with self.assertRaisesRegex(ami.AwsError, "UnauthorizedOperation"):
+                self.images.capture(X86, plan, BUILD_ID, INSTANCE_ID, cancel=cancel)
+        self.assertEqual(self.capture_calls, [INSTANCE_ID])
+        self.assertEqual(self.images.state()["pending"][X86]["phase"], "rejected")
+        del self.builders[INSTANCE_ID]
+        self.assertTrue(self.images.clear_uncaptured(BUILD_ID))
+
+    def test_cancelled_capture_keeps_the_returned_id_without_a_second_request(self):
+        plan = self.begin()
+        cancel = threading.Event()
+
+        def request(service, action, *args, **options):
+            result = self.aws(service, action, *args, **options)
+            if action == "create-image":
+                cancel.set()
+            return result
+
+        with patch.object(self.images, "aws", side_effect=request), self.assertRaises(KeyboardInterrupt):
+            self.images.capture(X86, plan, BUILD_ID, INSTANCE_ID, cancel=cancel)
+        pending = self.images.state()["pending"][X86]
+        self.assertEqual(pending["phase"], "creating")
+        self.assertEqual(list(self.owned_images), [pending["image_id"]])
+        del self.builders[INSTANCE_ID]
+        self.images.recover(BUILD_ID)
+        self.assertEqual(self.capture_calls, [INSTANCE_ID])
+        self.assertEqual(self.images.plan()["pending"], {})
+
+    def test_cancellation_before_publication_keeps_the_verified_candidate(self):
+        plan = self.begin()
+        candidate = self.images.capture(X86, plan, BUILD_ID, INSTANCE_ID)
+        del self.builders[INSTANCE_ID]
+        cancel = threading.Event()
+        verify = self.images.recheck_inputs
+
+        def recheck(*args):
+            verify(*args)
+            cancel.set()
+
+        with patch.object(self.images, "recheck_inputs", side_effect=recheck), self.assertRaises(KeyboardInterrupt):
+            self.images.publish(X86, plan, BUILD_ID, cancel=cancel)
+        self.assertEqual(self.images.state()["pending"], {X86: candidate})
+        self.assertEqual(self.images.state()["active"], {})
 
     def test_builder_requires_the_architecture_boot_mode_and_a_compatible_root_disk(self):
         for arch in (ARM, X86):
@@ -233,12 +535,12 @@ class ImageTests(unittest.TestCase):
         with patch.object(ami, "BUILDER_VOLUME_GIB", 20):
             self.pending_candidate()
         with self.images.edit() as value:
-            del value["pending"]["inputs"]["root_volume_size_gib"]
-        pending = self.images.plan()["pending"]
+            del value["pending"][X86]["inputs"]["root_volume_size_gib"]
+        pending = self.images.plan()["pending"][X86]
         self.assertIn("image layout", pending["discard_reason"])
         self.assertEqual(self.mutations, [])
         self.images.recover(BUILD_ID, discard=pending)
-        self.assertIsNone(self.images.state()["pending"])
+        self.assertEqual(self.images.state()["pending"], {})
 
     def test_storage_estimates_use_only_measured_snapshots_that_will_be_kept(self):
         x86 = self.publish()
@@ -316,17 +618,18 @@ class ImageTests(unittest.TestCase):
         plan = self.begin()
         argv = ["ami.py", ACCOUNT, REGION, "test", "check-builder-permissions", X86, BUILD_ID, INSTANCE_ID]
         login = subprocess.CompletedProcess([], 0, json.dumps({"Account": ACCOUNT}), "")
-        responses = [login, aws_operation_error("StopInstances", "DryRunOperation"),
+        owned = subprocess.CompletedProcess([], 0, json.dumps(self.aws("ec2", "describe-instances", "--instance-ids", INSTANCE_ID)), "")
+        responses = [login, owned, aws_operation_error("StopInstances", "DryRunOperation"),
                      aws_operation_error("CreateImage", "DryRunOperation")]
         before = self.images.record.read_bytes()
         with (patch.object(ami, "INFRA", self.infra), patch.object(ami.sys, "argv", argv),
               patch.object(ami.subprocess, "run", side_effect=responses) as run):
             self.assertEqual(ami.main(), 0)
-        probes = [call.args[0] for call in run.call_args_list[1:]]
+        probes = [call.args[0] for call in run.call_args_list[2:]]
         self.assertEqual(self.images.record.read_bytes(), before)
         self.assertEqual(self.builders[INSTANCE_ID]["State"]["Name"], "running")
         capture_tags = json.loads(probes[1][-2])
-        tags = aws_tags(self.images.capture_tags(self.images.state()["pending"]))
+        tags = aws_tags(self.images.capture_tags(self.images.state()["pending"][X86]))
         self.assertEqual(capture_tags, [{"ResourceType": kind, "Tags": tags} for kind in ("image", "snapshot")])
         self.assertEqual(probes[1][probes[1].index("--name") + 1], f"{ami.PROJECT}-ami-x86-{BUILD_ID}")
 
@@ -339,6 +642,7 @@ class ImageTests(unittest.TestCase):
         self.begin()
         images = ami.Images(ACCOUNT, REGION, "test", infra=self.infra)
         login = subprocess.CompletedProcess([], 0, json.dumps({"Account": ACCOUNT}), "")
+        owned = subprocess.CompletedProcess([], 0, json.dumps(self.aws("ec2", "describe-instances", "--instance-ids", INSTANCE_ID)), "")
         allowed = aws_operation_error("StopInstances", "DryRunOperation")
         denied_stop = aws_operation_error("StopInstances", "UnauthorizedOperation")
         denied_capture = aws_operation_error("CreateImage", "UnauthorizedOperation")
@@ -350,10 +654,10 @@ class ImageTests(unittest.TestCase):
             ([misleading], "The config profile"),
             ([unexpected], "unexpected success"),
         ):
-            with self.subTest(message=message), patch.object(ami.subprocess, "run", side_effect=[login, *responses]) as run:
+            with self.subTest(message=message), patch.object(ami.subprocess, "run", side_effect=[login, owned, *responses]) as run:
                 with self.assertRaisesRegex(ami.ImageError, message):
                     images.check_builder_permissions(X86, BUILD_ID, INSTANCE_ID)
-                self.assertEqual(run.call_count, 1 + len(responses))
+                self.assertEqual(run.call_count, 2 + len(responses))
 
     def test_builder_workspace_matches_attempt_and_architecture(self):
         plan = self.images.plan()
@@ -361,7 +665,9 @@ class ImageTests(unittest.TestCase):
             f"ami-x86-{BUILD_ID}", f"ami-builder-arm-{BUILD_ID}", "ami-builder-x86-012345abcdef",
         ):
             with self.subTest(workspace=workspace), self.assertRaisesRegex(ami.ImageError, "Invalid workspace"):
-                self.images.begin(X86, plan, BUILD_ID, workspace)
+                attempts = self.attempts(plan)
+                attempts[X86]["workspace"] = workspace
+                self.images.begin(plan, attempts)
         self.assertFalse(self.images.record.exists())
 
         self.begin()
@@ -370,20 +676,22 @@ class ImageTests(unittest.TestCase):
             f"ami-arm-{BUILD_ID}", f"ami-builder-arm-{BUILD_ID}", "ami-builder-x86-012345abcdef",
         ):
             with self.subTest(workspace=workspace):
-                self.images.record.write_text(json.dumps({**saved, "pending": {**saved["pending"], "workspace": workspace}}))
+                invalid = copy.deepcopy(saved)
+                invalid["pending"][X86]["workspace"] = workspace
+                self.images.record.write_text(json.dumps(invalid))
                 with self.assertRaisesRegex(ami.ImageError, "Cannot read the AMI record"):
                     self.images.state()
 
     def test_lost_capture_reply_can_be_recovered_without_second_capture(self):
         plan = self.begin()
-        self.lost_reply = True
-        self.capture_state = "pending"
+        self.lost_replies.add(INSTANCE_ID)
+        self.capture_states[INSTANCE_ID] = "pending"
         with (
             patch.object(ami, "CAPTURE_BACKOFF", (0, 60)), patch.object(ami.time, "sleep"), patch("builtins.print") as progress,
             self.assertRaisesRegex(ami.ImageError, "Timed out waiting for AWS to confirm image creation"),
         ):
             self.images.capture(X86, plan, BUILD_ID, INSTANCE_ID)
-        pending = self.images.plan()["pending"]
+        pending = self.images.plan()["pending"][X86]
         progress.assert_called_once_with(
             f"  Waiting for AWS to confirm image creation · {pending['image_id']} · {pending['snapshot_id']} (100%) · next check in 60s",
             flush=True,
@@ -397,9 +705,10 @@ class ImageTests(unittest.TestCase):
     def test_legacy_named_image_can_still_be_selected_and_retired(self):
         self.publish()
         self.publish(ARM, "eeda00000000")
-        with self.images.edit() as value:
-            entry = value["active"][X86]
-            entry["workspace"] = f"ami-x86-{BUILD_ID}"
+        legacy = self.images.state()
+        entry = legacy["active"][X86]
+        entry["workspace"] = f"ami-x86-{BUILD_ID}"
+        self.images.record.write_text(json.dumps({**legacy, "version": 1, "pending": None}))
         image_id = entry["image_id"]
         snapshot_id = entry["snapshot_id"]
         self.assertEqual(self.images.select(X86)["id"], image_id)
@@ -423,7 +732,7 @@ class ImageTests(unittest.TestCase):
         self.sources[X86] = new_id
         with self.assertRaisesRegex(ami.ImageError, "changed after preflight"):
             self.images.publish(X86, plan, BUILD_ID)
-        pending = self.images.plan()["pending"]
+        pending = self.images.plan()["pending"][X86]
         self.assertEqual(pending["phase"], "candidate")
         self.assertIn(new_id, pending["discard_reason"])
         self.images.recover(BUILD_ID, discard=pending)
@@ -442,28 +751,28 @@ class ImageTests(unittest.TestCase):
         active = self.images.state()["active"]
         self.images.defect(active[X86]["image_id"], "missing compiler")
         entry = self.pending_candidate()
-        self.assertNotIn("discard_reason", self.images.plan()["pending"])
+        self.assertNotIn("discard_reason", self.images.plan()["pending"][X86])
         self.write_swift_defaults(install_swift__version="9.8.7")
-        approved = self.images.plan()["pending"]
+        approved = self.images.plan()["pending"][X86]
         self.assertIn("setup inputs changed", approved["discard_reason"])
         self.assertIn("Swift pins", approved["discard_reason"])
         self.write_swift_defaults()
         with self.assertRaisesRegex(ami.ImageError, "reason to discard"):
             self.images.recover(BUILD_ID, discard=approved)
-        self.assertEqual(self.images.state()["pending"], entry)
+        self.assertEqual(self.images.state()["pending"][X86], entry)
         self.assertEqual(self.mutations, [])
 
         self.write_swift_defaults(install_swift__version="9.8.7")
         self.snapshot_failure = True
         with self.assertRaisesRegex(ami.ImageError, "missing-permissions"):
             self.images.recover(BUILD_ID, discard=approved)
-        retry = self.images.plan()["pending"]
+        retry = self.images.plan()["pending"][X86]
         self.assertEqual(retry["phase"], "discarding")
         self.assertEqual(retry["snapshot_id"], entry["snapshot_id"])
         self.snapshot_failure = False
         self.images.recover(BUILD_ID, discard=retry)
         self.assertEqual(self.mutations, ["deregister-image", "delete-snapshot"])
-        self.assertIsNone(self.images.state()["pending"])
+        self.assertEqual(self.images.state()["pending"], {})
         self.assertEqual(self.images.state()["active"], active)
         self.assertCountEqual(self.owned_images, [item["image_id"] for item in active.values()])
         self.assertCountEqual(self.snapshots, [item["snapshot_id"] for item in active.values()])
@@ -479,7 +788,7 @@ class ImageTests(unittest.TestCase):
         ):
             with self.subTest(image=image_state, snapshot=snapshot_state):
                 image["State"], snapshot["State"] = image_state, snapshot_state
-                self.assertEqual("discard_reason" in self.images.plan()["pending"], failed)
+                self.assertEqual("discard_reason" in self.images.plan()["pending"][X86], failed)
         self.assertEqual(self.mutations, [])
 
     def test_failed_capture_without_a_root_snapshot_can_be_discarded(self):
@@ -488,16 +797,16 @@ class ImageTests(unittest.TestCase):
         image.update(State="failed", BlockDeviceMappings=[])
         self.snapshots.clear()
         self.images.update(BUILD_ID, phase="creating", snapshot_id=None)
-        approved = self.images.plan()["pending"]
+        approved = self.images.plan()["pending"][X86]
         self.assertIn("failed", approved["discard_reason"])
         self.images.recover(BUILD_ID, discard=approved)
         self.assertEqual(self.mutations, ["deregister-image"])
-        self.assertIsNone(self.images.state()["pending"])
+        self.assertEqual(self.images.state()["pending"], {})
 
     def test_changes_to_pending_resources_block_discard(self):
         entry = self.pending_candidate()
         self.write_swift_defaults(install_swift__version="9.8.7")
-        pending = self.images.plan()["pending"]
+        pending = self.images.plan()["pending"][X86]
         for key in ("image_id", "snapshot_id"):
             with self.subTest(key=key), self.assertRaisesRegex(ami.ImageError, "changed after confirmation"):
                 self.images.recover(BUILD_ID, discard={**pending, key: None})
@@ -508,14 +817,14 @@ class ImageTests(unittest.TestCase):
         self.extra_references.add("ami-0000000a")
         with self.assertRaisesRegex(ami.ImageError, "still referenced"):
             self.images.recover(BUILD_ID, discard=pending)
-        self.assertEqual(self.images.state()["pending"], entry)
+        self.assertEqual(self.images.state()["pending"][X86], entry)
         self.extra_references.clear()
         self.snapshots.clear()
-        self.assertNotIn("discard_reason", self.images.plan()["pending"])
+        self.assertNotIn("discard_reason", self.images.plan()["pending"][X86])
         with self.assertRaisesRegex(ami.ImageError, "did not return"):
             self.images.recover(BUILD_ID, discard=pending)
         self.assertEqual(self.mutations, [])
-        self.assertEqual(self.images.state()["pending"], entry)
+        self.assertEqual(self.images.state()["pending"][X86], entry)
 
     def test_interrupted_discard_cannot_adopt_resources_missing_from_the_confirmation(self):
         entry = self.pending_candidate()
@@ -532,10 +841,11 @@ class ImageTests(unittest.TestCase):
         pending = self.pending_candidate()
         for key in ("image_id", "snapshot_id"):
             with self.subTest(key=key):
-                approved = self.images.update(BUILD_ID, **{key: published[key]})
-                with self.assertRaisesRegex(ami.ImageError, "published or retiring"):
-                    self.images.recover(BUILD_ID, discard=approved)
-                self.images.update(BUILD_ID, **{key: pending[key]})
+                with self.assertRaisesRegex(ami.ImageError, "belongs to multiple AMI records"):
+                    self.images.update(BUILD_ID, **{key: published[key]})
+                with self.assertRaisesRegex(ami.ImageError, "changed after confirmation"):
+                    self.images.recover(BUILD_ID, discard={**pending, key: published[key]})
+                self.assertEqual(self.images.state()["pending"][X86], pending)
         self.assertEqual(self.mutations, [])
 
     def test_explicit_discard_recovers_interrupt_before_create_image(self):
@@ -544,17 +854,30 @@ class ImageTests(unittest.TestCase):
         del self.builders[INSTANCE_ID]
         with self.assertRaisesRegex(ami.ImageError, "Timed out waiting for AWS to confirm image creation"):
             self.images.recover(BUILD_ID)
-        self.images.recover(BUILD_ID, discard=self.images.plan(destroy=True)["pending"])
-        self.assertIsNone(self.images.plan()["pending"])
+        self.images.recover(BUILD_ID, discard=self.images.plan(destroy=True)["pending"][X86])
+        self.assertEqual(self.images.plan()["pending"], {})
         self.assertEqual(self.mutations, [])
 
     def test_interrupted_setup_cannot_clear_the_attempt_while_the_builder_is_live(self):
         self.begin()
-        self.assertEqual(self.images.plan(destroy=True)["pending"]["instance_id"], INSTANCE_ID)
+        self.assertEqual(self.images.plan(destroy=True)["pending"][X86]["instance_id"], INSTANCE_ID)
         with self.assertRaisesRegex(ami.ImageError, INSTANCE_ID):
-            self.images.recover(BUILD_ID, discard=self.images.plan(destroy=True)["pending"])
-        self.assertEqual(self.images.state()["pending"]["build_id"], BUILD_ID)
+            self.images.recover(BUILD_ID, discard=self.images.plan(destroy=True)["pending"][X86])
+        self.assertEqual(self.images.state()["pending"][X86]["build_id"], BUILD_ID)
         self.assertEqual(self.mutations, [])
+
+    def test_cleanup_checks_the_workspace_when_live_builder_tags_conflict(self):
+        _, pending, instances = self.begin_pair()
+        builder = self.builders[instances[X86]]
+        for key, value in (("build-id", "fedcba987654"), ("purpose", "session"), ("session-costs", "unrelated")):
+            with self.subTest(tag=key):
+                builder["Tags"] = aws_tags({**self.images.builder_tags(pending[X86]), f"{ami.PROJECT}-{key}": value})
+                with self.assertRaisesRegex(ami.ImageError, "active without a matching local build record"):
+                    self.images.clear_uncaptured(BUILD_ID)
+        self.assertEqual(self.images.state()["pending"], pending)
+        del self.builders[instances[X86]]
+        self.assertTrue(self.images.clear_uncaptured(BUILD_ID))
+        self.assertEqual(self.images.state()["pending"], {ARM: pending[ARM]})
 
     def test_failed_build_clears_only_its_pending_record_after_teardown(self):
         self.publish(ARM, "012345abcdef")
@@ -576,19 +899,19 @@ class ImageTests(unittest.TestCase):
             with self.subTest(phase=phase):
                 pending = self.images.update(BUILD_ID, phase=phase, instance_id=INSTANCE_ID)
                 self.assertFalse(self.images.clear_uncaptured(BUILD_ID))
-                self.assertEqual(self.images.state()["pending"], pending)
+                self.assertEqual(self.images.state()["pending"][X86], pending)
         self.assertEqual(self.mutations, [])
 
     def test_unexpected_capture_resources_preserve_the_failed_build_record(self):
         self.begin()
         del self.builders[INSTANCE_ID]
-        pending = self.images.state()["pending"]
+        pending = self.images.state()["pending"][X86]
         image_id, snapshot_id = self.install(pending)
         for resources, identifier in ((self.owned_images, image_id), (self.snapshots, snapshot_id)):
             with self.subTest(remaining=identifier):
                 with self.assertRaisesRegex(ami.ImageError, BUILD_ID):
                     self.images.clear_uncaptured(BUILD_ID)
-                self.assertEqual(self.images.state()["pending"], pending)
+                self.assertEqual(self.images.state()["pending"][X86], pending)
                 del resources[identifier]
         self.assertEqual(self.mutations, [])
 
@@ -661,17 +984,18 @@ class ImageTests(unittest.TestCase):
         self.defaults["install_swift__swiftly_sha256"][ARM] = "a" * 64
         self.write_swift_defaults()
         arm_attempt = "eeda00000002"
+        arm_instance = f"i-{arm_attempt.zfill(17)}"
         plan = self.begin(ARM, arm_attempt)
         self.assertEqual(plan["build"], [ARM])
-        self.capture_state = "pending"
+        self.capture_states[arm_instance] = "pending"
         with self.assertRaisesRegex(ami.ImageError, "Timed out waiting"):
-            self.images.capture(ARM, plan, arm_attempt, INSTANCE_ID)
-        del self.builders[INSTANCE_ID]
+            self.images.capture(ARM, plan, arm_attempt, arm_instance)
+        del self.builders[arm_instance]
         interrupted = self.images.plan()
         self.assertEqual(interrupted["active"], {X86: new_x86["image_id"], ARM: old_arm["image_id"]})
         with self.assertRaisesRegex(ami.ImageError, "changed after preflight"):
             self.images.retire(interrupted)
-        new_arm = interrupted["pending"]
+        new_arm = interrupted["pending"][ARM]
         self.assertEqual(new_arm["phase"], "creating")
         self.owned_images[new_arm["image_id"]]["State"] = "available"
         self.images.recover(arm_attempt)

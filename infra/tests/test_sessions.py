@@ -186,10 +186,10 @@ class SessionTests(unittest.TestCase):
         build_id = "abc123def456"
         name = f"ami-builder-x86-{build_id}"
         context = {"account": "123456789012", "region": "us-east-2", "profile": "mahdibm-materials"}
-        session.maintenance.record_operation(session.INFRA, context, name, build_id)
+        session.maintenance.record_operations(session.INFRA, context, {"x86_64": {"workspace": name, "build_id": build_id}})
         pending = {"workspace": name, "build_id": build_id, "phase": "cleaned", "source": {"id": "ami-00000001"},
                    "instance_id": "i-00000001", "image_id": None, "snapshot_id": None}
-        with patch.object(session.Images, "state", return_value={"pending": pending}):
+        with patch.object(session.Images, "state", return_value={"pending": {"x86_64": pending}}):
             record = session.overview_records()[name]
             self.assertTrue(record["needs_recovery"])
             image = {"mode": "builder", "build_id": build_id, "id": "ami-00000001", "source_id": "ami-00000001"}
@@ -226,7 +226,7 @@ class SessionTests(unittest.TestCase):
             "image_id": None, "snapshot_id": None, "instance_id": None,
         }
         with images.edit() as state:
-            state["pending"] = pending
+            state["pending"]["x86_64"] = pending
         with session.lock(f"session-{name}"):
             entry = session.overview_records()[name]
         self.assertTrue(entry["busy"])
@@ -240,7 +240,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(entry["instance_hint"]["instance_id"], "i-00000001")
         self.assertIn("creating · ami-00000002 · snap-00000001", entry["operation"])
         self.assertIsNone(session.session_record(name))
-        self.assertIsNone(session.maintenance.read_operation(session.INFRA))
+        self.assertFalse(session.maintenance.read_operations(session.INFRA))
 
     def test_new_launch_selects_only_its_workspace_and_separates_native_flags(self):
         self.record("default")
@@ -279,7 +279,9 @@ class SessionTests(unittest.TestCase):
 
     def test_bulk_cleanup_excludes_verified_builders_and_named_cleanup_still_works(self):
         builder = "ami-builder-arm-abc123def456"
+        second = "ami-builder-x86-123456abcdef"
         self.record(builder, image={"mode": "builder", "build_id": "abc123def456"})
+        self.record(second, image={"mode": "builder", "build_id": "123456abcdef"})
         self.record("ami-test")
         for target, args in (("up", []), ("extend", ["-H", "1"]), ("ssh", []), ("sync", [])):
             with self.subTest(target=target), self.assertRaisesRegex(session.SessionError, "image builder"):
@@ -287,11 +289,14 @@ class SessionTests(unittest.TestCase):
         with patch.object(session, "playbook", side_effect=self.simulate_teardown) as command:
             with redirect_stdout(io.StringIO()) as output:
                 session.run("down", ["--all-sessions"])
-            self.assertIn(f"Skipping AMI builders ({builder})", output.getvalue())
-            self.assertEqual(session.session_names(), [builder])
-            self.assertEqual(command.call_args_list[1].args, ("down", [], builder))
-            self.assertTrue(command.call_args_list[1].kwargs["bench_preflight_only"])
+            self.assertIn(f"Skipping AMI builders ({builder}, {second})", output.getvalue())
+            self.assertEqual(session.session_names(), [builder, second])
+            for index, name in enumerate((builder, second), 1):
+                self.assertEqual(command.call_args_list[index].args, ("down", [], name))
+                self.assertTrue(command.call_args_list[index].kwargs["bench_preflight_only"])
             session.run("down", ["-n", builder])
+            self.assertEqual(session.session_names(), [second])
+            session.run("down", ["-n", second])
             self.assertEqual(session.session_names(), [])
 
     def test_up_and_extend_require_the_current_bootstrap(self):

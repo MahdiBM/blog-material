@@ -161,12 +161,18 @@ def bench_message(text):
     return re.sub(r"`[^`\n]+`", lambda match: bench_color(match[0], "command"), text)
 
 
+def bench_live_message(text, enabled=True):
+    marker = os.environ.get("BENCH_BUILDER_PROGRESS")
+    return marker + json.dumps(text, ensure_ascii=False) if marker and enabled else text
+
+
 class FilterModule:
     def filters(self):
         return {
             "bench_color": bench_color,
             "bench_command": bench_command,
             "bench_heading": bench_heading,
+            "bench_live_message": bench_live_message,
             "bench_message": bench_message,
             "bench_palette": bench_palette,
             "bench_ssh_ranges": bench_ssh_ranges,

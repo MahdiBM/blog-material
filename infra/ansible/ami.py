@@ -156,7 +156,11 @@ def fingerprints(infra, arch, *, defaults=None):
 
 
 def tags(resource):
-    return {tag["Key"]: tag["Value"] for tag in resource.get("Tags", [])}
+    items = resource.get("Tags", [])
+    values = {tag["Key"]: tag["Value"] for tag in items}
+    if len(values) != len(items):
+        raise ImageError("AWS returned conflicting resource tags. Check the resource ownership in EC2.")
+    return values
 
 
 def owns_tags(resource, expected):
@@ -170,6 +174,14 @@ def filters_for(expected):
 
 def resource_id(value, prefix):
     return isinstance(value, str) and re.fullmatch(rf"{prefix}-(?:[0-9a-f]{{8}}|[0-9a-f]{{17}})", value) is not None
+
+
+def wait(delay, cancel):
+    if cancel is None:
+        if delay:
+            time.sleep(delay)
+    elif cancel.wait(delay):
+        raise KeyboardInterrupt
 
 
 def builder_name(arch, build_id):
@@ -261,41 +273,52 @@ class Images:
         self.check_state_path()
         try:
             value = json.loads(self.record.read_bytes())
-            if (value.get("version"), value.get("account"), value.get("region")) != (1, self.account, self.region):
+            if value.get("version") not in (1, 2) or (value.get("account"), value.get("region")) != (self.account, self.region):
                 raise ValueError
-            active, pending, retiring, defects = (value[key] for key in ("active", "pending", "retiring", "defects"))
-            if not all(isinstance(group, dict) for group in (active, retiring, defects)):
-                raise ValueError
-            entries = [*active.values(), *retiring.values()]
-            if pending is not None:
-                entries.append(pending)
-            for entry in entries:
-                arch = entry["architecture"]
-                build_id = entry["build_id"]
-                if (arch not in ARCHITECTURES or not re.fullmatch(r"[0-9a-f]{12}", build_id)
-                        or entry["workspace"] not in (builder_name(arch, build_id), f"ami-{ARCHITECTURES[arch][2]}-{build_id}")
-                        or not resource_id(entry["source"]["id"], "ami")
-                        or entry["source"]["boot_mode"] != ARCHITECTURES[arch][1]
-                        or not isinstance(entry["inputs"]["components"], dict)
-                        or not re.fullmatch(r"[0-9a-f]{64}", entry["inputs"]["hash"])):
-                    raise ValueError
-                for key, prefix in (("image_id", "ami"), ("snapshot_id", "snap"), ("instance_id", "i")):
-                    if entry[key] is not None and not resource_id(entry[key], prefix):
-                        raise ValueError
-            if any(arch != entry["architecture"] or not entry["image_id"] or not entry["snapshot_id"]
-                   for arch, entry in active.items()):
-                raise ValueError
-            if any(image_id != entry["image_id"] for image_id, entry in retiring.items()):
-                raise ValueError
-            if pending is not None and pending["phase"] not in (*UNCAPTURED_PHASES, "creating", "candidate", "discarding"):
-                raise ValueError
+            if value["version"] == 1:
+                pending = value["pending"]
+                value["pending"] = {} if pending is None else {pending["architecture"]: pending}
+                value["version"] = 2
+            self.validate_state(value)
             return value
         except FileNotFoundError:
-            return {"version": 1, "account": self.account, "region": self.region,
-                    "active": {}, "pending": None, "retiring": {}, "defects": {}}
+            return {"version": 2, "account": self.account, "region": self.region,
+                    "active": {}, "pending": {}, "retiring": {}, "defects": {}}
         except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
             raise ImageError(f"Cannot read the AMI record at {self.record}. Restore a valid record for "
                              f"account {self.account} and region {self.region} before retrying.") from error
+
+    def validate_state(self, value):
+        active, pending, retiring, defects = (value[key] for key in ("active", "pending", "retiring", "defects"))
+        if not all(isinstance(group, dict) for group in (active, pending, retiring, defects)):
+            raise ValueError
+        entries = [*active.values(), *pending.values(), *retiring.values()]
+        for entry in entries:
+            arch = entry["architecture"]
+            build_id = entry["build_id"]
+            if (arch not in ARCHITECTURES or not re.fullmatch(r"[0-9a-f]{12}", build_id)
+                    or entry["workspace"] not in (builder_name(arch, build_id), f"ami-{ARCHITECTURES[arch][2]}-{build_id}")
+                    or not resource_id(entry["source"]["id"], "ami")
+                    or entry["source"]["boot_mode"] != ARCHITECTURES[arch][1]
+                    or not isinstance(entry["inputs"]["components"], dict)
+                    or not re.fullmatch(r"[0-9a-f]{64}", entry["inputs"]["hash"])):
+                raise ValueError
+            for key, prefix in (("image_id", "ami"), ("snapshot_id", "snap"), ("instance_id", "i")):
+                if entry[key] is not None and not resource_id(entry[key], prefix):
+                    raise ValueError
+        if any(arch != entry["architecture"] or not entry["image_id"] or not entry["snapshot_id"]
+               for arch, entry in active.items()):
+            raise ValueError
+        if any(image_id != entry["image_id"] for image_id, entry in retiring.items()):
+            raise ValueError
+        if any(arch != entry["architecture"] or entry["phase"] not in (*UNCAPTURED_PHASES, "creating", "candidate", "discarding")
+               for arch, entry in pending.items()):
+            raise ValueError
+        for key in ("build_id", "instance_id", "image_id", "snapshot_id"):
+            identifiers = [entry[key] for entry in entries if entry[key] is not None]
+            if len(set(identifiers)) != len(identifiers):
+                raise ImageError(f"A {key.replace('_', ' ')} belongs to multiple AMI records in {self.region}. "
+                                 "Check the local AMI records before continuing.")
 
     @contextmanager
     def edit(self):
@@ -309,6 +332,7 @@ class Images:
                 fcntl.flock(handle, fcntl.LOCK_EX)
                 value = self.state()
                 yield value
+                self.validate_state(value)
                 with tempfile.NamedTemporaryFile(dir=self.directory, prefix=".ami-", delete=False) as temp:
                     path = Path(temp.name)
                     try:
@@ -318,7 +342,7 @@ class Images:
                         os.replace(path, self.record)
                     finally:
                         path.unlink(missing_ok=True)
-        except OSError as error:
+        except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
             raise ImageError(f"Cannot update the AMI record at {self.record}.\n{error}") from error
 
     def canonical(self, arch):
@@ -413,59 +437,96 @@ class Images:
             if permissions != []:
                 raise ImageError(f"Snapshot {snapshot['SnapshotId']} in {self.region} has external or unverified permissions.")
 
-    def inventory(self, value, *, require_builder_gone=False):
+    def inventory(self, value, *, require_builder_gone=None, cancel=None):
+        build_tag = f"{PROJECT}-build-id"
+        builder_scope = {"Project": PROJECT}
         scope = {key: CAPTURE_TAGS[key] for key in ("Project", f"{PROJECT}-purpose")}
+        pending = {arch: dict(entry) for arch, entry in value["pending"].items()}
+        entries = [*value["active"].values(), *value["retiring"].values()]
+        target = None if require_builder_gone is None else pending[require_builder_gone]
+        if target is None:
+            builder_scope[f"{PROJECT}-purpose"] = "builder"
+        else:
+            scope[build_tag] = target["build_id"]
+            target_tags = {build_tag: target["build_id"], f"{PROJECT}-session-costs": target["workspace"]}
+            entries.extend(entry for arch, entry in pending.items() if arch != require_builder_gone)
+            pending = {require_builder_gone: target}
+        wait(0, cancel)
         images = self.aws("ec2", "describe-images", "--owners", "self", *IMAGE_FLAGS, "--filters", *filters_for(scope))
+        wait(0, cancel)
         snapshots = self.aws("ec2", "describe-snapshots", "--owner-ids", "self", "--filters", *filters_for(scope))
-        builders = self.aws("ec2", "describe-instances", "--filters", *filters_for({
-            "Project": PROJECT, f"{PROJECT}-purpose": "builder",
-        }), "Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down")
-        pending = dict(value["pending"]) if value["pending"] else None
-        live = []
+        wait(0, cancel)
+        builders = self.aws("ec2", "describe-instances", "--filters", *filters_for(builder_scope),
+                            "Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down")
+        attempts = {entry["build_id"]: entry for entry in pending.values()}
+        live = {}
+        seen = set()
         for reservation in builders["Reservations"]:
             for builder in reservation["Instances"]:
-                live.append(builder["InstanceId"])
-                if (pending is None or reservation.get("OwnerId") != self.account
-                        or not owns_tags(builder, self.builder_tags(pending))
-                        or pending["instance_id"] not in (None, builder["InstanceId"])):
-                    raise ImageError(f"Builder {builder['InstanceId']} in account {self.account}, region {self.region}, "
+                instance_id = builder["InstanceId"]
+                if target and instance_id != target["instance_id"] and not any(
+                    (tag["Key"], tag["Value"]) in target_tags.items() for tag in builder.get("Tags", [])
+                ):
+                    continue
+                entry = attempts.get(tags(builder).get(build_tag))
+                if (entry is None or not self.matches_builder(entry, reservation.get("OwnerId"), builder)
+                        or not resource_id(instance_id, "i")):
+                    raise ImageError(f"Builder {instance_id} in account {self.account}, region {self.region}, "
                                      "is active without a matching local build record. Run `make status` to inspect it.")
-        if len(live) > 1:
-            raise ImageError(f"Multiple active builders match build {pending['build_id']} ({', '.join(live)}). "
-                             "Run `make status` to inspect them.")
-        if live:
-            if require_builder_gone:
-                raise ImageError(f"Builder {live[0]} is still present. Billing may continue. "
-                                 f"Verify the workspace and run `make down ARGS='--name {pending['workspace']}'` before recovery.")
-            pending["instance_id"] = live[0]
-        entries = [*value["active"].values(), *value["retiring"].values()]
-        found = ({item["ImageId"]: item for item in images["Images"] if item.get("State") != "deregistered"},
-                 {item["SnapshotId"]: item for item in snapshots["Snapshots"]})
-        for by_id, key, read in zip(found, ("image_id", "snapshot_id"), (self.image, self.snapshot)):
-            known = {entry[key] for entry in entries if entry[key]}
-            if pending is not None:
+                arch = entry["architecture"]
+                if arch in live or instance_id in seen:
+                    raise ImageError(f"Conflicting active builders match build {entry['build_id']} ({instance_id}). "
+                                     "Run `make status` to inspect them.")
+                live[arch] = instance_id
+                seen.add(instance_id)
+                entry["instance_id"] = instance_id
+        if require_builder_gone is not None:
+            entry = pending[require_builder_gone]
+            builder = None
+            if entry["instance_id"] and require_builder_gone not in live:
+                wait(0, cancel)
+                builder = self.builder_state(entry, allow_absent=True)
+            if require_builder_gone in live or (builder and builder["State"]["Name"] != "terminated"):
+                raise ImageError(f"Builder {entry['instance_id']} is still present. Billing may continue. "
+                                 f"Verify the workspace and run `make down ARGS='--name {entry['workspace']}'` before recovery.")
+        found = []
+        for items, key, aws_key, prefix, read in (
+            ([item for item in images["Images"] if item.get("State") != "deregistered"], "image_id", "ImageId", "ami", self.image),
+            (snapshots["Snapshots"], "snapshot_id", "SnapshotId", "snap", self.snapshot),
+        ):
+            by_id = {item[aws_key]: item for item in items}
+            if len(by_id) != len(items) or any(not resource_id(identifier, prefix) for identifier in by_id):
+                raise ImageError(f"AWS returned invalid or conflicting {key.removesuffix('_id')} IDs in {self.region}.")
+            found.append(by_id)
+            recorded = {entry[key] for entry in entries if entry[key]}
+            known = set(recorded) if require_builder_gone is None else set()
+            for entry in pending.values():
                 matching = {identifier for identifier, item in by_id.items()
-                            if tags(item).get(f"{PROJECT}-build-id") == pending["build_id"]}
-                if pending[key]:
-                    matching.add(pending[key])
-                if conflict := matching & known:
-                    raise ImageError(f"Pending build {pending['build_id']} refers to a published or retiring resource "
+                            if tags(item).get(build_tag) == entry["build_id"]}
+                if entry[key]:
+                    matching.add(entry[key])
+                if conflict := matching & (recorded | known):
+                    raise ImageError(f"Pending build {entry['build_id']} refers to a resource in another AMI record "
                                      f"({', '.join(sorted(conflict))}). Check the local AMI records before recovery.")
-                if len(matching) > 1 or (matching and pending["phase"] == "discarding" and not pending[key]):
-                    raise ImageError(f"Conflicting {key.removesuffix('_id')} IDs for build {pending['build_id']} "
+                if len(matching) > 1 or (matching and entry["phase"] == "discarding" and not entry[key]):
+                    raise ImageError(f"Conflicting {key.removesuffix('_id')} IDs for build {entry['build_id']} "
                                      f"({', '.join(sorted(matching))}). Check the AWS resources against the local AMI record.")
                 if matching:
-                    pending[key] = next(iter(matching))
-                    known.add(pending[key])
+                    entry[key] = next(iter(matching))
+                    known.add(entry[key])
             if extra := by_id.keys() - known:
                 raise ImageError(f"Unrecorded AMI resources in account {self.account}, region {self.region} "
                                  f"({', '.join(sorted(extra))}). Restore the matching local AMI record "
                                  "or verify who owns these resources before continuing.")
             for identifier in known - by_id.keys():
+                wait(0, cancel)
                 if item := read(identifier):
                     by_id[identifier] = item
-            if pending and pending[key] in by_id and not owns_tags(by_id[pending[key]], self.capture_tags(pending)):
-                raise ImageError(f"Check the ownership tags on {pending[key]} before recovering build {pending['build_id']}.")
+            for entry in pending.values():
+                item = by_id.get(entry[key])
+                if item and (item.get("OwnerId") != self.account or not owns_tags(item, self.capture_tags(entry))):
+                    raise ImageError(f"Check the ownership tags on {entry[key]} before recovering build {entry['build_id']}.")
+        self.validate_state({**value, "pending": {**value["pending"], **pending}})
         return *found, pending
 
     def discard_reason(self, entry, image, snapshot):
@@ -491,14 +552,17 @@ class Images:
                 "reasons": [], "pending": pending, "snapshots": sorted(snapshots), "retained_snapshot_bytes": {},
                 "active": {arch: entry["image_id"] for arch, entry in value["active"].items()},
                 "root_volume_size_gib": BUILDER_VOLUME_GIB}
-        if pending:
-            pending.pop("discard_reason", None)
-            if not destroy and pending["phase"] in ("creating", "candidate"):
-                reason = self.discard_reason(pending, images.get(pending["image_id"]), snapshots.get(pending["snapshot_id"]))
+        for arch in ARCHITECTURES:
+            if entry := pending.get(arch):
+                entry.pop("discard_reason", None)
+                reason = None
+                if not destroy and entry["phase"] in ("creating", "candidate"):
+                    reason = self.discard_reason(entry, images.get(entry["image_id"]), snapshots.get(entry["snapshot_id"]))
                 if reason:
-                    pending["discard_reason"] = reason
-            plan["reasons"].append(f"Build {pending['build_id']} ({pending['workspace']}) is unfinished "
-                                   f"(stage {pending['phase']}).")
+                    entry["discard_reason"] = reason
+                plan["reasons"].append(f"Build {entry['build_id']} ({entry['workspace']}) is unfinished "
+                                       f"(stage {entry['phase']}).")
+        if pending:
             return plan
         for entry in (*value["active"].values(), *value["retiring"].values()):
             self.verify_metadata(entry, images.get(entry["image_id"]), snapshots.get(entry["snapshot_id"]))
@@ -566,29 +630,49 @@ class Images:
             raise ImageError(f"The Canonical source AMI or {arch} setup inputs changed after preflight. "
                              "Run `make bootstrap` to review the updated plan.")
 
-    def begin(self, arch, plan, build_id, workspace):
-        if arch not in plan["build"] or not re.fullmatch(r"[0-9a-f]{12}", build_id):
-            raise ImageError(f"Build {build_id} for {arch} does not match the approved AMI plan. "
+    def begin(self, plan, attempts):
+        build_ids = [attempt["build_id"] for attempt in attempts.values()]
+        if (not attempts or attempts.keys() != set(plan["build"]) or any(arch not in ARCHITECTURES for arch in attempts)
+                or any(not isinstance(build_id, str) or not re.fullmatch(r"[0-9a-f]{12}", build_id) for build_id in build_ids)
+                or len(set(build_ids)) != len(build_ids)):
+            raise ImageError("The requested builds do not match the approved AMI plan. "
                              "Run `make bootstrap` to review the current plan.")
-        if workspace != builder_name(arch, build_id):
-            raise ImageError(f"Invalid workspace {workspace} for AMI build {build_id}.")
-        origin, inputs = plan["origins"][arch], plan["inputs"][arch]
-        current = self.plan()
-        if (current["pending"] or arch not in current["build"] or current["active"] != plan["active"]
-                or current["origins"] != plan["origins"] or current["inputs"] != plan["inputs"]):
-            raise ImageError("AMI state changed after preflight. Run `make bootstrap` to review the updated plan.")
-        with self.edit() as value:
-            value["pending"] = {
+        pending, selections = {}, {}
+        for arch, attempt in attempts.items():
+            build_id, workspace = attempt["build_id"], attempt["workspace"]
+            if workspace != builder_name(arch, build_id):
+                raise ImageError(f"Invalid workspace {workspace} for AMI build {build_id}.")
+            origin, inputs = plan["origins"][arch], plan["inputs"][arch]
+            pending[arch] = {
                 "architecture": arch, "build_id": build_id, "workspace": workspace,
                 "source": origin, "inputs": inputs, "phase": "planned",
                 "instance_id": None, "image_id": None, "snapshot_id": None,
                 "started_at": datetime.now(timezone.utc).isoformat(),
             }
-        return self.selection(origin["id"], origin, inputs, "builder", build_id)
+            selections[arch] = self.selection(origin["id"], origin, inputs, "builder", build_id)
+        before = self.state()
+        current = self.plan()
+        if current["pending"] or current != plan:
+            raise ImageError("AMI state changed after preflight. Run `make bootstrap` to review the updated plan.")
+        with self.edit() as value:
+            if value["pending"] or value != before:
+                raise ImageError("AMI state changed after preflight. Run `make bootstrap` to review the updated plan.")
+            value["pending"].update(pending)
+        return selections
+
+    def cancel_reservations(self, attempts):
+        with self.edit() as value:
+            for arch, attempt in attempts.items():
+                entry = value["pending"].get(arch)
+                if (entry and entry["phase"] == "planned" and entry["build_id"] == attempt["build_id"]
+                        and entry["workspace"] == attempt["workspace"]
+                        and not any(entry[key] for key in ("instance_id", "image_id", "snapshot_id"))):
+                    del value["pending"][arch]
 
     def attempt(self, value, build_id, arch=None):
-        entry = value["pending"]
-        if not entry or entry["build_id"] != build_id or (arch is not None and arch != entry["architecture"]):
+        entries = value["pending"]
+        entry = entries.get(arch) if arch is not None else next((item for item in entries.values() if item["build_id"] == build_id), None)
+        if not entry or entry["build_id"] != build_id:
             raise ImageError(f"No pending build matches {build_id} in account {self.account}, region {self.region}.")
         return entry
 
@@ -596,31 +680,45 @@ class Images:
         if not resource_id(instance_id, "i") or entry["instance_id"] not in (None, instance_id):
             raise ImageError(f"Instance {instance_id} does not match the builder record for {entry['build_id']}.")
 
-    def update(self, build_id, **info):
+    def update(self, build_id, *, expected=None, cancel=None, **info):
         with self.edit() as value:
+            wait(0, cancel)
             entry = self.attempt(value, build_id)
+            if expected is not None and entry != expected:
+                raise ImageError(f"The record for build {build_id} changed. Run `make bootstrap` to review it.")
             entry.update(info)
         return entry
 
     def builder_tags(self, entry):
         return {**BUILDER_TAGS, f"{PROJECT}-build-id": entry["build_id"], f"{PROJECT}-session-costs": entry["workspace"]}
 
-    def builder_state(self, entry):
+    def matches_builder(self, entry, owner, builder):
+        return (owner == self.account and entry["instance_id"] in (None, builder.get("InstanceId"))
+                and owns_tags(builder, self.builder_tags(entry)) and builder.get("ImageId") == entry["source"]["id"]
+                and builder.get("Architecture") == entry["architecture"])
+
+    def builder_state(self, entry, *, allow_absent=False):
         instance_id = entry["instance_id"]
-        reservations = self.aws("ec2", "describe-instances", "--instance-ids", instance_id)["Reservations"]
+        try:
+            reservations = self.aws("ec2", "describe-instances", "--instance-ids", instance_id)["Reservations"]
+        except AwsError as error:
+            if allow_absent and error.code == "InvalidInstanceID.NotFound":
+                return None
+            raise
         matches = [(reservation.get("OwnerId"), instance) for reservation in reservations
                    for instance in reservation.get("Instances", [])]
+        if allow_absent and not matches:
+            return None
         if len(matches) != 1:
             raise ImageError(f"Could not identify builder {instance_id} in {self.region}.")
         owner, builder = matches[0]
-        if (owner != self.account or builder["InstanceId"] != instance_id or not owns_tags(builder, self.builder_tags(entry))
-                or builder["ImageId"] != entry["source"]["id"] or builder["Architecture"] != entry["architecture"]):
+        if not self.matches_builder(entry, owner, builder):
             raise ImageError(f"Builder {instance_id} does not match the local record for "
                              f"build {entry['build_id']} in {self.region}.")
         return builder
 
-    def stop_builder(self, entry):
-        builder = self.builder_state(entry)
+    def stop_builder(self, entry, builder, *, cancel=None):
+        wait(0, cancel)
         instance_id = entry["instance_id"]
         try:
             root = root_device(builder)
@@ -634,13 +732,14 @@ class Images:
             raise ImageError(f"Builder {instance_id} does not have the expected encrypted {BUILDER_VOLUME_GIB} GiB gp3 root disk.") from error
         state = builder["State"]["Name"]
         if state == "running":
+            wait(0, cancel)
             self.aws("ec2", "stop-instances", "--instance-ids", instance_id, mutation=True)
         elif state == "stopped":
             return
         elif state != "stopping":
             raise ImageError(f"Builder {instance_id} is {state}. A stopped builder is required for capture.")
         for delay in BACKOFF:
-            time.sleep(delay)
+            wait(delay, cancel)
             state = self.builder_state(entry)["State"]["Name"]
             if state == "stopped":
                 return
@@ -669,45 +768,53 @@ class Images:
         entry = self.attempt(self.state(), build_id, arch)
         self.require_builder_instance(entry, instance_id)
         self.verify_account()
+        self.builder_state({**entry, "instance_id": instance_id})
         self.dry_run("stop-instances", "ec2:StopInstances", "--instance-ids", instance_id)
         self.dry_run("create-image", "ec2:CreateImage and ec2:CreateTags on the AMI and snapshots",
                      *self.create_image_args(entry, instance_id))
 
-    def capture(self, arch, plan, build_id, instance_id):
+    def capture(self, arch, plan, build_id, instance_id, *, cancel=None, progress=None):
+        wait(0, cancel)
         entry = self.attempt(self.state(), build_id, arch)
         if entry["source"] != plan["origins"][arch] or entry["inputs"] != plan["inputs"][arch]:
             raise ImageError(f"AMI build {build_id} no longer matches the approved plan. Run `make bootstrap` to review it.")
         self.require_builder_instance(entry, instance_id)
         self.verify_account()
         if entry["phase"] in ("creating", "candidate"):
-            return self.await_candidate(entry)
+            return self.await_candidate(entry, cancel=cancel, progress=progress)
         if entry["phase"] not in ("planned", "cleaned"):
             raise ImageError(f"Cannot capture an AMI from build {build_id} at stage {entry['phase']}. "
                              "Run `make bootstrap` to review the interrupted build.")
         self.recheck_inputs(arch, entry["source"], entry["inputs"])
-        entry = self.update(build_id, phase="cleaned", instance_id=instance_id)
-        self.stop_builder(entry)
-        entry = self.update(build_id, phase="creating")
+        builder = self.builder_state({**entry, "instance_id": instance_id})
+        entry = self.update(build_id, expected=entry, cancel=cancel, phase="cleaned", instance_id=instance_id)
+        self.stop_builder(entry, builder, cancel=cancel)
+        entry = self.update(build_id, expected=entry, cancel=cancel, phase="creating")
+        try:
+            wait(0, cancel)
+        except KeyboardInterrupt:
+            self.update(build_id, expected=entry, phase="cleaned")
+            raise
         try:
             created = self.aws("ec2", "create-image", *self.create_image_args(entry, instance_id), mutation=True)
         except AwsError as error:
             if error.code in {"UnauthorizedOperation", "AccessDenied", "AccessDeniedException", "InvalidInstanceID.NotFound",
                               "InvalidParameterValue", "InvalidParameterCombination", "UnsupportedOperation"}:
-                self.update(build_id, phase="rejected")
+                self.update(build_id, expected=entry, phase="rejected")
                 raise
             try:
-                return self.await_candidate(entry)
+                return self.await_candidate(entry, cancel=cancel, progress=progress)
             except ImageError as recovery_error:
                 raise ImageError(f"{error}\n{recovery_error}") from error
         if resource_id(created.get("ImageId"), "ami"):
-            entry = self.update(build_id, image_id=created["ImageId"])
-        return self.await_candidate(entry)
+            entry = self.update(build_id, expected=entry, image_id=created["ImageId"])
+        return self.await_candidate(entry, cancel=cancel, progress=progress)
 
     def find_candidate(self, entry):
         matching = self.aws("ec2", "describe-images", "--owners", "self", *IMAGE_FLAGS, "--filters",
                             f"Name=name,Values={image_name(entry)}")["Images"]
         if entry["image_id"]:
-            if any(item["ImageId"] != entry["image_id"] for item in matching):
+            if len(matching) > 1 or any(item["ImageId"] != entry["image_id"] for item in matching):
                 raise ImageError(f"Conflicting AMI IDs for build {entry['build_id']}. "
                                  "Check the AMI ownership in EC2 against the local record before making changes.")
             return self.image(entry["image_id"])
@@ -716,47 +823,57 @@ class Images:
                              f"({', '.join(item['ImageId'] for item in matching)}).")
         return matching[0] if matching else None
 
-    def identify_candidate(self, entry, image):
+    def identify_candidate(self, entry, image, *, cancel=None):
         image_id = image["ImageId"]
         if (not resource_id(image_id, "ami") or image["OwnerId"] != self.account
+                or entry["image_id"] not in (None, image_id)
                 or image["Name"] != image_name(entry) or not owns_tags(image, self.capture_tags(entry))
                 or image.get("SourceImageId") not in (None, entry["source"]["id"])
                 or image.get("SourceImageRegion") not in (None, self.region)
                 or image["Architecture"] != entry["architecture"]):
             raise ImageError(f"AMI {image_id} does not match the local record for build {entry['build_id']}.")
-        if entry["image_id"] is None:
-            entry = self.update(entry["build_id"], image_id=image_id)
         try:
             snapshot_id = root_device(image)["SnapshotId"]
         except (KeyError, TypeError, ValueError):
-            return entry
-        if not resource_id(snapshot_id, "snap") or entry["snapshot_id"] not in (None, snapshot_id):
-            raise ImageError(f"Invalid or conflicting snapshot {snapshot_id} for image {image_id}.")
-        if entry["snapshot_id"] is None:
-            entry = self.update(entry["build_id"], snapshot_id=snapshot_id)
+            snapshot_id = entry["snapshot_id"]
+        else:
+            if not resource_id(snapshot_id, "snap") or entry["snapshot_id"] not in (None, snapshot_id):
+                raise ImageError(f"Invalid or conflicting snapshot {snapshot_id} for image {image_id}.")
+        if (entry["image_id"], entry["snapshot_id"]) != (image_id, snapshot_id):
+            entry = self.update(entry["build_id"], expected=entry, cancel=cancel, image_id=image_id, snapshot_id=snapshot_id)
         return entry
 
-    def await_candidate(self, entry):
+    def await_candidate(self, entry, *, cancel=None, progress=None):
         for delay in CAPTURE_BACKOFF:
+            wait(0, cancel)
             if delay >= 60:
                 resources = entry["image_id"] or f"build {entry['build_id']}"
+                snapshot = None
                 if entry["snapshot_id"]:
                     resources += f" · {entry['snapshot_id']}"
                     snapshot = self.snapshot(entry["snapshot_id"])
                     if snapshot and snapshot.get("Progress"):
                         resources += f" ({snapshot['Progress']})"
-                print(f"  Waiting for AWS to confirm image creation · {resources} · next check in {delay}s", flush=True)
-            time.sleep(delay)
+                wait(0, cancel)
+                if progress is None:
+                    print(f"  Waiting for AWS to confirm image creation · {resources} · next check in {delay}s", flush=True)
+                elif snapshot and snapshot.get("Progress"):
+                    progress(f"Creating snapshot · {snapshot['Progress']}")
+                else:
+                    progress(f"Waiting for AWS to confirm image creation · {resources} · next check in {delay}s")
+            wait(delay, cancel)
             image = self.find_candidate(entry)
+            wait(0, cancel)
             if image is None:
                 continue
-            entry = self.identify_candidate(entry, image)
+            entry = self.identify_candidate(entry, image, cancel=cancel)
             if image.get("State") in ("pending", "transient"):
                 continue
             if image.get("State") != "available":
                 raise ImageError(f"AMI {image['ImageId']} is {image.get('State')}. "
                                  f"Run `make bootstrap` to recover build {entry['build_id']}.")
             snapshot = self.snapshot(entry["snapshot_id"]) if entry["snapshot_id"] else None
+            wait(0, cancel)
             if snapshot is None or snapshot.get("State") == "pending":
                 continue
             try:
@@ -767,70 +884,87 @@ class Images:
                 continue
             if snapshot.get("State") != "completed" or deprecated(image):
                 raise ImageError(f"Image {image['ImageId']} or snapshot {snapshot['SnapshotId']} is unavailable.")
-            return self.update(entry["build_id"], phase="candidate")
+            if entry["phase"] == "candidate":
+                wait(0, cancel)
+                return entry
+            return self.update(entry["build_id"], expected=entry, cancel=cancel, phase="candidate")
         resources = " · ".join(filter(None, (entry["image_id"], entry["snapshot_id"])))
         raise ImageError(f"Timed out waiting for AWS to confirm image creation in {self.region}"
                          f"{' · ' + resources if resources else ''}. AWS may still be creating the image.\n"
                          f"Run `make bootstrap` to check build {entry['build_id']} again.")
 
-    def publish(self, arch, plan, build_id):
-        entry = self.attempt(self.state(), build_id, arch)
+    def publish(self, arch, plan, build_id, *, cancel=None, progress=None):
+        wait(0, cancel)
+        value = self.state()
+        entry = self.attempt(value, build_id, arch)
         if entry["phase"] != "candidate":
             raise ImageError(f"AMI build {build_id} is at stage {entry['phase']}. "
                              "Wait for AWS to finish creating the AMI, then run `make bootstrap` to verify it.")
         if plan is not None and (entry["source"] != plan["origins"][arch] or entry["inputs"] != plan["inputs"][arch]):
             raise ImageError(f"AMI build {build_id} no longer matches the approved plan. Run `make bootstrap` to review it.")
-        self.await_candidate(entry)
+        self.verify_account()
+        self.inventory(value, require_builder_gone=arch, cancel=cancel)
+        entry = self.await_candidate(entry, cancel=cancel, progress=progress)
+        wait(0, cancel)
         self.recheck_inputs(arch, entry["source"], entry["inputs"])
         with self.edit() as value:
+            wait(0, cancel)
             candidate = self.attempt(value, build_id, arch)
+            if candidate != entry:
+                raise ImageError(f"The record for build {build_id} changed before publication. Run `make bootstrap` to review it.")
             if previous := value["active"].get(arch):
                 value["retiring"][previous["image_id"]] = previous
             value["active"][arch] = {**candidate, "phase": "published"}
-            value["pending"] = None
+            del value["pending"][arch]
 
     def clear_uncaptured(self, build_id, *, workspace=None):
         value = self.state()
         entry = self.attempt(value, build_id)
+        arch = entry["architecture"]
         if workspace and entry["workspace"] != workspace:
             raise ImageError(f"Build {build_id} does not belong to builder `{workspace}`. Check the local AMI records.")
         if entry["phase"] not in UNCAPTURED_PHASES:
             return False
         self.verify_account()
-        _, _, pending = self.inventory(value, require_builder_gone=True)
-        if pending["image_id"] or pending["snapshot_id"]:
+        _, _, pending = self.inventory(value, require_builder_gone=arch)
+        if pending[arch]["image_id"] or pending[arch]["snapshot_id"]:
             raise ImageError(f"An AMI or snapshot is associated with build {build_id}. Check the AWS resources before clearing its record.")
         with self.edit() as current:
-            if current["pending"] != entry:
+            if current["pending"].get(arch) != entry:
                 raise ImageError(f"The record for build {build_id} changed during cleanup. Run `make bootstrap` to review it.")
-            current["pending"] = None
+            del current["pending"][arch]
         return True
 
     def recover(self, build_id, *, discard=None):
         if self.clear_uncaptured(build_id):
             return
         value = self.state()
-        self.attempt(value, build_id)
-        _, _, entry = self.inventory(value, require_builder_gone=True)
+        recorded = self.attempt(value, build_id)
+        arch = recorded["architecture"]
+        self.verify_account()
+        _, _, pending = self.inventory(value, require_builder_gone=arch)
+        entry = pending[arch]
         if discard is None:
             if entry["phase"] == "discarding":
                 raise ImageError(f"Finish removing the AMI and snapshot for build {build_id} before using another AMI.")
             if entry["phase"] != "candidate":
-                self.await_candidate(value["pending"])
-            self.publish(entry["architecture"], None, build_id)
+                self.await_candidate(recorded)
+            self.publish(arch, None, build_id)
             return
-        self.verify_account()
-        if any(discard[key] != entry[key] for key in ("workspace", "build_id", "phase", "source", "inputs", "image_id", "snapshot_id")):
+        if any(discard.get(key) != entry[key] for key in ("architecture", "workspace", "build_id", "phase", "source", "inputs",
+                                                          "image_id", "snapshot_id")):
             raise ImageError(f"The pending build {build_id} changed after confirmation. Run `make bootstrap` to review the new IDs.")
         if entry["phase"] != "discarding":
-            entry = self.identify_discarded_capture(entry, discard.get("discard_reason"))
+            entry = self.identify_discarded_capture(entry, discard.get("discard_reason"), expected=recorded)
+        elif self.attempt(self.state(), build_id, arch) != entry:
+            raise ImageError(f"The record for build {build_id} changed before removal. Run `make bootstrap` to review it.")
         self.remove_entry(entry)
         with self.edit() as value:
-            if value["pending"] != entry:
+            if value["pending"].get(arch) != entry:
                 raise ImageError(f"The record for build {build_id} changed during removal. Run `make bootstrap` to review it.")
-            value["pending"] = None
+            del value["pending"][arch]
 
-    def identify_discarded_capture(self, entry, reason):
+    def identify_discarded_capture(self, entry, reason, *, expected):
         build_id = entry["build_id"]
         for delay in BACKOFF:
             time.sleep(delay)
@@ -863,13 +997,14 @@ class Images:
             self.verify_metadata(entry, image, snapshot)
         if snapshot:
             self.check_snapshot_references(entry)
-        return self.update(build_id, phase="discarding", image_id=entry["image_id"], snapshot_id=entry["snapshot_id"])
+        return self.update(build_id, expected=expected, phase="discarding", image_id=entry["image_id"], snapshot_id=entry["snapshot_id"])
 
     def retire(self, plan):
-        current = self.plan(destroy=plan["destroy"])
-        if current["pending"] or current["delete"] != plan["delete"] or current["active"] != plan["active"]:
-            raise ImageError("AMI IDs changed after preflight. Run `make bootstrap` to review the updated plan.")
         value = self.state()
+        current = self.plan(destroy=plan["destroy"])
+        if (current["pending"] or current["delete"] != plan["delete"] or current["active"] != plan["active"]
+                or current["snapshots"] != plan["snapshots"]):
+            raise ImageError("AMI IDs changed after preflight. Run `make bootstrap` to review the updated plan.")
         if current["build"]:
             raise ImageError("Run `make bootstrap` to build the replacement AMIs before removing the outdated ones.")
         if current["delete"]:
@@ -877,14 +1012,22 @@ class Images:
         for image_id in current["delete"]:
             entry = value["retiring"].get(image_id)
             if entry is None:
-                entry = next(item for item in value["active"].values() if item["image_id"] == image_id)
+                entry = next((item for item in value["active"].values() if item["image_id"] == image_id), None)
             with self.edit() as updated:
+                if entry is None or updated != value:
+                    raise ImageError("AMI IDs changed after preflight. Run `make bootstrap` to review the updated plan.")
                 updated["retiring"][image_id] = entry
-                updated["active"] = {arch: item for arch, item in updated["active"].items() if item["image_id"] != image_id}
+                if updated["active"].get(entry["architecture"]) == entry:
+                    del updated["active"][entry["architecture"]]
+                value = updated
             self.remove_entry(entry)
             with self.edit() as updated:
+                if updated["retiring"].get(image_id) != entry:
+                    raise ImageError(f"The record for {image_id} changed during removal. Run `make bootstrap` to review it.")
                 del updated["retiring"][image_id]
                 updated["defects"].pop(image_id, None)
+                del value["retiring"][image_id]
+                value["defects"].pop(image_id, None)
         final = self.plan(destroy=plan["destroy"])
         if final["pending"] or final["delete"] or final["build"]:
             raise ImageError(f"AMI maintenance is incomplete in {self.region}. Run `make bootstrap` to review what remains.")

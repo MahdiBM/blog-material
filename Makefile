@@ -23,6 +23,8 @@ aws = aws $(1) --profile $(aws_profile)
 uv := uv --directory $(ansible_directory)
 
 export ANSIBLE_EXECUTABLE := $(shell command -v bash)
+# Waiting on https://github.com/ansible/ansible/pull/88033:
+export PYTHONWARNINGS ?= ignore:DSA is deprecated:UserWarning:ansible._internal._ssh._ssh_agent:17
 export TF_PLUGIN_CACHE_DIR := $(terraform_cache_directory)/plugin-cache
 unexport AWS_REGION AWS_DEFAULT_REGION TF_WORKSPACE
 

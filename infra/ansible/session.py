@@ -4,25 +4,31 @@ import os
 import re
 import secrets
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager, nullcontext
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 if __package__:
     from . import maintenance
-    from .ami import PROJECT, UNCAPTURED_PHASES, ImageError, Images, builder_name, resource_id
+    from .ami import ARCHITECTURES, PROJECT, UNCAPTURED_PHASES, ImageError, Images, builder_name, resource_id
+    from .builder import BuilderLog
     from .config import CONFIG_NAME, read_config, read_defaults
     from .options import parse_options, resume_arguments, stderr_text, valid_session_name
-    from .playbooks.filter_plugins.session_ownership import builder_workspace_id
+    from .playbooks.filter_plugins.session_ownership import builder_workspace_arch
 else:
     import maintenance
-    from ami import PROJECT, UNCAPTURED_PHASES, ImageError, Images, builder_name, resource_id
+    from ami import ARCHITECTURES, PROJECT, UNCAPTURED_PHASES, ImageError, Images, builder_name, resource_id
+    from builder import BuilderLog
     from config import CONFIG_NAME, read_config, read_defaults
     from options import parse_options, resume_arguments, stderr_text, valid_session_name
-    from playbooks.filter_plugins.session_ownership import builder_workspace_id
+    from playbooks.filter_plugins.session_ownership import builder_workspace_arch
 
 
 INFRA = Path(__file__).resolve().parent.parent
@@ -182,7 +188,8 @@ def lock(key, *, shared=False, wait=False):
         raise SessionError("Cannot lock sessions through a symbolic link.")
     SESSIONS.mkdir(mode=0o700, exist_ok=True)
     LOCKS.mkdir(mode=0o700, exist_ok=True)
-    lock_name = "builder" if key.startswith("session-") and builder_workspace_id(key.removeprefix("session-")) else key
+    arch = builder_workspace_arch(key.removeprefix("session-")) if key.startswith("session-") else None
+    lock_name = f"builder-{arch}" if arch else key
     with (LOCKS / lock_name).open("a") as handle:
         mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
         try:
@@ -193,9 +200,10 @@ def lock(key, *, shared=False, wait=False):
                     f"Session `{key.removeprefix('session-')}` is busy. `make status` shows all sessions."
                 ) from error
             if key == "maintenance":
-                operation = maintenance.read_operation(INFRA)
-                if operation:
-                    raise SessionError(f"{maintenance.describe_operation(operation)}\nRun `make status` to view the builder.") from error
+                operations = maintenance.read_operations(INFRA)
+                if operations:
+                    details = "\n".join(maintenance.describe_operation(item) for item in operations.values())
+                    raise SessionError(f"{details}\nYou can check each builder with `make status`.") from error
                 raise SessionError("Another terminal is launching an instance or updating AMIs. Wait for it to finish.") from error
             raise SessionError("Another operation is using the project. Retry when it finishes.") from error
         yield
@@ -223,10 +231,11 @@ def session_names():
 def is_builder(name, record):
     if (record.get("image") or {}).get("mode") == "builder":
         return True
-    if record.get("instance_id"):
+    if not builder_workspace_arch(name):
         return False
-    operation = maintenance.read_operation(INFRA)
-    return operation is not None and operation["workspace"] == name
+    if name in maintenance.read_operations(INFRA):
+        return True
+    return any(item["workspace"] == name for _, _, item in pending_builders())
 
 
 def separate_sessions():
@@ -263,32 +272,41 @@ def add_pending_builder(record, account, region, pending):
         record["instance_hint"] = {**hint, **context, "instance_id": instance_id, "image": image}
 
 
-def add_build_records(records):
-    try:
-        operation = maintenance.read_operation(INFRA)
-    except (maintenance.MaintenanceError, OSError) as error:
-        report(str(error), warning=True)
-        operation = None
+def pending_builders(locations=(), *, warn=False):
     root = INFRA / ".amis"
     if root.is_symlink():
-        return
-    locations = {(path.parent.name, path.stem) for path in root.glob("*/*.json")}
-    if operation:
-        locations.add((operation["account"], operation["region"]))
-        name = operation["workspace"]
-        record = records.setdefault(name, {})
-        record["needs_recovery"] = True
-        record["operation"] = maintenance.describe_operation(operation)
+        if warn:
+            return
+        raise SessionError(f"Cannot verify builders through a symbolic link at {root}.")
+    locations = set(locations) | {(path.parent.name, path.stem) for path in root.glob("*/*.json")}
     for account, region in sorted(locations):
         try:
             pending = Images(account, region, infra=INFRA).state()["pending"]
         except (ImageError, OSError) as error:
+            if not warn:
+                raise
             report(str(error), warning=True)
             continue
-        if not pending:
-            continue
+        for attempt in pending.values():
+            yield account, region, attempt
+
+
+def add_build_records(records):
+    try:
+        operations = maintenance.read_operations(INFRA)
+    except (maintenance.MaintenanceError, OSError) as error:
+        report(str(error), warning=True)
+        operations = {}
+    locations = set()
+    for name, operation in operations.items():
+        locations.add((operation["account"], operation["region"]))
+        record = records.setdefault(name, {})
+        record["needs_recovery"] = True
+        record["operation"] = maintenance.describe_operation(operation)
+    for account, region, pending in pending_builders(locations, warn=True):
         name = pending["workspace"]
         record = records.setdefault(name, {})
+        operation = operations.get(name)
         if "operation" not in record:
             record["operation"] = f"Image build {pending['build_id']} · {account} · {region} · owner unknown"
             if pending.get("started_at"):
@@ -415,7 +433,7 @@ def prepare(*targets):
         )
 
 
-def playbook(target, arguments, name=None, **variables):
+def playbook(target, arguments, name=None, *, log=None, **variables):
     play = "machines" if target == "list-machine-prices" else target
     command = ["uv", "run", "--locked", "--no-sync", "ansible-playbook"]
     if target in SHARED_PLAYBOOKS:
@@ -424,7 +442,10 @@ def playbook(target, arguments, name=None, **variables):
     if variables:
         command.extend(["-e", json.dumps(variables)])
     env = dict(os.environ, TF_WORKSPACE=name or "default", BENCH_SESSION_NAME=name or "")
-    subprocess.run(command, env=env, check=True)
+    if log:
+        log.run(command, env=env, step="setup" if target == "up" else "cleanup", setup=target == "up")
+    else:
+        subprocess.run(command, env=env, check=True)
 
 
 def read_playbook_result(target, variable, **variables):
@@ -434,11 +455,11 @@ def read_playbook_result(target, variable, **variables):
         return json.loads(path.read_bytes())
 
 
-def down_builder(name):
-    down(name, [])
+def down_builder(name, *, log=None):
+    down(name, [], log=log)
     workspace = WORKSPACES / name
-    operation = maintenance.read_operation(INFRA)
-    if not operation or operation["workspace"] != name or operation.get("temporary_workspace") is not True or not workspace.exists():
+    operation = maintenance.read_operations(INFRA).get(name)
+    if not operation or operation.get("temporary_workspace") is not True or not workspace.exists():
         return
     if (WORKSPACES.is_symlink() or workspace.is_symlink() or any(
         path.is_symlink() or not path.is_file() or path.name not in {"terraform.tfstate", "terraform.tfstate.backup"}
@@ -449,7 +470,11 @@ def down_builder(name):
     for key in ("TF_CLI_ARGS", "TF_CLI_ARGS_workspace"):
         env.pop(key, None)
     try:
-        subprocess.run(["terraform", "workspace", "delete", name], cwd=TERRAFORM, env=env, check=True)
+        command = ["terraform", "workspace", "delete", name]
+        if log:
+            log.run(command, cwd=TERRAFORM, env=env, step="workspace cleanup")
+        else:
+            subprocess.run(command, cwd=TERRAFORM, env=env, check=True)
     except (OSError, subprocess.CalledProcessError) as error:
         raise maintenance.MaintenanceError(
             f"AWS cleanup succeeded. Could not remove local builder workspace {workspace}. Run `make bootstrap` to retry."
@@ -458,134 +483,309 @@ def down_builder(name):
         raise maintenance.MaintenanceError(f"Builder state remains at {workspace}. Check the workspace before recovery.")
 
 
-def finish_builder_cleanup(images, name, build_id):
+def finish_builder_cleanup(images, name, build_id, *, log=None):
     try:
         if images.clear_uncaptured(build_id, workspace=name):
             maintenance.finish_operation(INFRA, build_id)
-        else:
-            report(f"Build {build_id} may have created an AMI. Run `make bootstrap` to recover it.", warning=True)
+            return
+        message = f"Build {build_id} may have created an AMI. You can recover it with `make bootstrap`."
     except (ImageError, maintenance.MaintenanceError, OSError) as error:
-        report(f"Could not clear build {build_id}. Run `make bootstrap` to recover it.\n{error}", warning=True)
+        message = f"Could not clear build {build_id}. You can recover it with `make bootstrap`.\n{error}"
+    if log:
+        log.progress(message)
+    else:
+        report(message, warning=True)
 
 
-def build_image(images, context, plan, arch, builder, ssh_ip):
-    build_id = secrets.token_hex(6)
-    name = builder_name(arch, build_id)
-    with lock(f"session-{name}"):
-        if session_record(name) is not None or (WORKSPACES / name).exists():
-            raise SessionError(f"A workspace already uses `{name}`. Run `make bootstrap` again.")
-        image = images.begin(arch, plan, build_id, name)
-        maintenance.record_operation(INFRA, {**context, "temporary_workspace": True}, name, build_id)
-        options = {"session_name": name, "type": builder["instance_type"], "market": "on-demand", "hours": "1", "ssh_ip": ssh_ip}
-        build = {**context, **builder, "workspace": name, "image": image, "architecture": arch}
-        candidate = None
+def build_image(images, plan, build, ssh_ip, log):
+    arch, name, image = build["architecture"], build["workspace"], build["image"]
+    build_id = image["build_id"]
+    options = {"session_name": name, "type": build["instance_type"], "market": "on-demand", "hours": "1", "ssh_ip": ssh_ip}
+    instance_id = candidate = None
+    try:
+        if log.cancel.is_set():
+            raise KeyboardInterrupt
+        log.progress(f"Launching {build['instance_type']} and setting up Swift…")
+        playbook("up", [], name, log=log, bench_options=options, bench_builder=True, bench_build=build,
+                 bench_root_volume_size_gib=plan["root_volume_size_gib"], interactive=False)
+        record = session_record(name)
+        if not record or not record.get("instance_id") or (record.get("image") or {}).get("id") != image["id"]:
+            raise SessionError(f"Cannot verify the instance for builder `{name}`. No image was captured.")
+        check_builder_record(name, record, build, build_id)
+        instance_id = record["instance_id"]
+        ready = directory(name) / "image-ready.json"
+        expected = {"instance_id": instance_id, "build_id": build_id}
+        if ready.is_symlink() or not ready.is_file() or json.loads(ready.read_bytes()) != expected:
+            raise SessionError(f"Cleanup was not confirmed for builder `{name}`. No image was captured.")
+        log.progress("Setup complete. Stopping the builder and waiting for AWS to create the AMI and snapshot. "
+                     "This can take 10 minutes or longer.")
+        candidate = images.capture(arch, plan, build_id, instance_id, cancel=log.cancel, progress=log.progress)
+    except ImageError as error:
+        log.progress(f"Image capture failed. {error}\nBuilder cleanup leaves any AMI and snapshot in place.\n"
+                     f"Full log at {shlex.quote(str(log.path))}")
+        raise
+    finally:
         try:
-            playbook("up", [], name, bench_options=options, bench_builder=True, bench_build=build,
-                     bench_root_volume_size_gib=plan["root_volume_size_gib"], interactive=False)
-            record = session_record(name)
-            saved_image = (record or {}).get("image") or {}
-            if (not record or not record.get("instance_id") or saved_image.get("mode") != "builder"
-                    or saved_image.get("build_id") != build_id or saved_image.get("id") != image["id"]):
-                raise SessionError(f"Cannot verify the instance for builder `{name}`. No image was captured.")
-            ready = directory(name) / "image-ready.json"
-            expected = {"instance_id": record["instance_id"], "build_id": build_id}
-            if ready.is_symlink() or not ready.is_file() or json.loads(ready.read_bytes()) != expected:
-                raise SessionError(f"Cleanup was not confirmed for builder `{name}`. No image was captured.")
-            print(f"Stopping `{name}` and waiting for AWS to create the {arch} AMI and snapshot. "
-                  "This can take 10 minutes or longer.", flush=True)
-            candidate = images.capture(arch, plan, build_id, record["instance_id"])
-        except ImageError:
-            report(f"The {arch} AMI is unconfirmed. Builder cleanup leaves any AMI and snapshot in place.", warning=True)
-            raise
-        finally:
-            if session_record(name) is not None or (WORKSPACES / name).exists():
-                print(f"Cleaning up temporary builder `{name}`…", flush=True)
-                try:
-                    down_builder(name)
-                except (subprocess.CalledProcessError, SessionError, OSError, KeyboardInterrupt) as error:
-                    raise SessionError(
-                        f"Cleanup of builder `{name}` is unconfirmed. Compute or disk billing may continue. "
-                        f"An interrupted launch may have no deadline. Check `make status` and run `make down ARGS='--name {name}'`."
-                    ) from error
+            if not log.safe_to_clean:
+                raise SessionError("A builder process may still be running.")
+            current = session_record(name)
+            if current is not None:
+                check_builder_record(name, current, build, build_id, instance_id, source_id=image["id"])
+            if current is not None or (WORKSPACES / name).exists():
+                log.progress(f"Cleaning up temporary builder `{name}`…")
+                down_builder(name, log=log)
             if candidate is None:
-                finish_builder_cleanup(images, name, build_id)
-        images.publish(arch, plan, build_id)
-        maintenance.finish_operation(INFRA, build_id)
-        print(f"{arch} AMI ready · {candidate['image_id']} · snapshot {candidate['snapshot_id']}", flush=True)
+                finish_builder_cleanup(images, name, build_id, log=log)
+        except (subprocess.CalledProcessError, SessionError, maintenance.MaintenanceError, OSError, KeyboardInterrupt) as error:
+            message = (f"Cleanup of builder `{name}` is unconfirmed. Compute or disk billing may continue. "
+                       "An interrupted launch may have no deadline. You can check `make status` and clean up with "
+                       f"`make down ARGS='--name {name}'` once all builder processes have stopped.")
+            if isinstance(error, (SessionError, maintenance.MaintenanceError)):
+                message = f"{error}\n{message}"
+            if candidate is not None:
+                raise SessionError(message) from error
+            log.progress(message)
+    if log.cancel.is_set():
+        raise KeyboardInterrupt
+    try:
+        images.publish(arch, plan, build_id, cancel=log.cancel, progress=log.progress)
+    except ImageError as error:
+        log.progress(f"AMI verification failed. {error}\nFull log at {shlex.quote(str(log.path))}")
+        raise
+    maintenance.finish_operation(INFRA, build_id)
+    log.progress(f"AMI ready · {candidate['image_id']} · snapshot {candidate['snapshot_id']}")
 
 
-def check_builder_record(name, record, context, build_id, instance_id=None):
+def announce_builders(logs):
+    if len(logs) == 1:
+        print(f"Building the {next(iter(logs))} AMI...")
+        print("You can follow the builder’s output in another terminal:")
+    else:
+        print("Building x86_64 and arm64 AMIs in parallel...")
+        print("You can follow each builder’s output in another terminal:")
+    for log in logs.values():
+        print(f"  tail -F -n10 {shlex.quote(str(log.path))}")
+    print(flush=True)
+
+
+def reserve_builders(images, context, plan, attempts, logs, cancel):
+    if cancel.is_set():
+        raise KeyboardInterrupt
+    with ExitStack() as rollback:
+        selections = images.begin(plan, attempts)
+        rollback.callback(images.cancel_reservations, attempts)
+        maintenance.record_operations(INFRA, {**context, "temporary_workspace": True}, attempts)
+        for attempt in attempts.values():
+            rollback.callback(maintenance.finish_operation, INFRA, attempt["build_id"])
+        announce_builders(logs)
+        if cancel.is_set():
+            raise KeyboardInterrupt
+        rollback.pop_all()
+    return selections
+
+
+def build_images(images, context, plan, builders, ssh_ip):
+    attempts, resources, logs = {}, {}, {}
+    cancel = threading.Event()
+    start = threading.Event()
+    selections = None
+    interrupted = False
+
+    def worker(arch):
+        ready.wait()
+        start.wait()
+        if selections is None:
+            return
+        build = {**context, **builders[arch], "workspace": attempts[arch]["workspace"], "image": selections[arch], "architecture": arch}
+        build_image(images, plan, build, ssh_ip, logs[arch])
+
+    def interrupt(signum=None, frame=None):
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = True
+            cancel.set()
+
+    with ExitStack() as stack:
+        for arch in ARCHITECTURES:
+            if arch not in plan["build"]:
+                continue
+            build_id = secrets.token_hex(6)
+            name = builder_name(arch, build_id)
+            attempts[arch] = {"workspace": name, "build_id": build_id}
+            resources[arch] = stack.enter_context(ExitStack())
+            resources[arch].enter_context(lock(f"session-{name}"))
+            if session_record(name) is not None or (WORKSPACES / name).exists():
+                raise SessionError(f"A workspace already uses `{name}`. You can retry with `make bootstrap`.")
+            on_start = partial(maintenance.record_process_group, INFRA, build_id)
+            logs[arch] = resources[arch].enter_context(BuilderLog(arch, cancel, on_start=on_start))
+        if threading.current_thread() is threading.main_thread():
+            previous = signal.signal(signal.SIGINT, interrupt)
+            stack.callback(signal.signal, signal.SIGINT, previous)
+        ready = threading.Barrier(len(attempts) + 1)
+        failures = []
+        with ThreadPoolExecutor(max_workers=len(attempts)) as pool:
+            try:
+                futures = {pool.submit(worker, arch): arch for arch in attempts}
+                ready.wait()
+                selections = reserve_builders(images, context, plan, attempts, logs, cancel)
+            finally:
+                if selections is None:
+                    ready.abort()
+                start.set()
+            for future in as_completed(futures):
+                arch = futures[future]
+                log = logs[arch]
+                error = future.exception()
+                if error is not None:
+                    if isinstance(error, KeyboardInterrupt):
+                        interrupt()
+                    else:
+                        failures.append(error)
+                    if log.safe_to_clean:
+                        try:
+                            maintenance.deactivate_operation(INFRA, attempts[arch]["build_id"])
+                        except maintenance.MaintenanceError as state_error:
+                            log.progress(f"Could not mark the builder inactive. {state_error}")
+                    if not isinstance(error, (ImageError, subprocess.CalledProcessError, KeyboardInterrupt)):
+                        log.progress(f"Build failed. {error}\nFull log at {shlex.quote(str(log.path))}")
+                resources[arch].close()
+        if cancel.is_set():
+            if maintenance.read_operations(INFRA):
+                report("Some AMI builds are unresolved. You can check `make status` and recover with `make bootstrap`.", warning=True)
+            raise KeyboardInterrupt
+        if failures:
+            raise failures[0]
+
+
+def check_builder_record(name, record, context, build_id, instance_id=None, *, source_id=None):
     image = record.get("image") or {}
     expected = {"account_id": context["account"], "region": context["region"]}
     if instance_id:
         expected["instance_id"] = instance_id
     matches = image.get("mode") == "builder" and image.get("build_id") == build_id
     if (((record.get("instance_id") or image) and not matches)
+            or (source_id and image.get("id") not in (None, source_id))
             or any(record.get(key, value) != value for key, value in expected.items())):
         raise SessionError(f"The recorded build does not match builder `{name}`. Check `make status` before cleanup.")
 
 
-def recover_image(images, context, pending, *, destroy=False):
-    operation = maintenance.read_operation(INFRA)
-    if not pending and not operation:
-        return
+def check_named_builder(name, record):
+    operation = maintenance.read_operations(INFRA).get(name)
     if operation:
-        if any(operation[key] != value for key, value in context.items()):
-            raise SessionError("The interrupted build used a different AWS account, region or profile. Restore the original AWS settings before retrying.")
-        if pending and any(operation[key] != pending[key] for key in ("build_id", "workspace")):
-            raise SessionError("The pending AMI and the interrupted build refer to different builders. Check the records in `infra/.amis/`.")
         maintenance.require_inactive(operation)
+        check_builder_record(name, record, operation, operation["build_id"])
+    owner = operation
+    locations = [(operation["account"], operation["region"])] if operation else []
+    for account, region, attempt in pending_builders(locations):
+        if attempt["workspace"] != name:
+            continue
+        context = {"account": account, "region": region, "build_id": attempt["build_id"]}
+        if owner and any(owner[key] != value for key, value in context.items()):
+            raise SessionError(f"Conflicting records for builder `{name}`. You can check the ownership with `make status`.")
+        check_builder_record(name, record, context, attempt["build_id"], attempt["instance_id"], source_id=attempt.get("source", {}).get("id"))
+        owner = context
+    return operation
+
+
+def confirm_recovery(context, pending, operation, *, destroy):
     attempt = pending or operation
     name, build_id = attempt["workspace"], attempt["build_id"]
-    if not valid_session_name(name):
-        raise SessionError("Invalid builder workspace in the recovery record.")
-    with lock(f"session-{name}"):
-        record = session_record(name)
-        if record is not None:
-            check_builder_record(name, record, context, build_id, attempt.get("instance_id"))
-            playbook("down", [], name, bench_preflight_only=True)
-        description = maintenance.describe_operation(operation) if operation else (
-            f"Image build {build_id} · {name} · started {attempt['started_at']}"
-        )
-        print(f"{description}\nLast recorded stage · {attempt.get('phase', 'preparation')}", flush=True)
-        for key in ("instance_id", "image_id", "snapshot_id", "deadline_unix"):
-            value = attempt.get(key) or (record or {}).get(key)
-            if value:
-                print(f"  {key}: {value}")
-        cleanup_builder = record is not None or (WORKSPACES / name).exists()
-        prompt = ["Check that the previous build process and its child processes have stopped."]
-        if cleanup_builder:
-            prompt.append(f"Recovery will clean up builder `{name}`.")
-        discard = None
-        if not pending or pending["phase"] in UNCAPTURED_PHASES:
-            action = "clear the interrupted build record"
-        elif pending.get("discard_reason"):
-            prompt.append(pending["discard_reason"])
-            prompt.append("This step leaves published AMIs and their snapshots untouched.")
-            action = f"discard only the resources for build {build_id}"
-            discard = pending
-        elif not destroy and pending["phase"] != "discarding":
-            action = "verify the pending AMI and keep it if it passes"
-        else:
-            action = "delete the pending AMI and snapshot"
-            discard = pending
-        answer = "0" if discard else "1"
-        prompt.append(f"Type {answer} to {action}. Any other input cancels.")
-        maintenance.confirm("\n".join(prompt), answer)
-        if cleanup_builder:
-            down_builder(name)
-        if pending:
-            images.recover(build_id, discard=discard)
-        maintenance.finish_operation(INFRA, build_id)
+    record = session_record(name)
+    if record is not None:
+        check_builder_record(name, record, context, build_id, attempt.get("instance_id"), source_id=attempt.get("source", {}).get("id"))
+        playbook("down", [], name, bench_preflight_only=True)
+    description = maintenance.describe_operation(operation) if operation else (
+        f"Image build {build_id} · {name} · started {attempt['started_at']}"
+    )
+    print(f"{description}\nLast recorded stage · {attempt.get('phase', 'preparation')}", flush=True)
+    for key in ("instance_id", "image_id", "snapshot_id", "deadline_unix"):
+        value = attempt.get(key) or (record or {}).get(key)
+        if value:
+            print(f"  {key}: {value}")
+    cleanup_builder = record is not None or (WORKSPACES / name).exists()
+    prompt = ["Check that the previous build process and its child processes have stopped."]
+    if cleanup_builder:
+        prompt.append(f"Recovery will clean up builder `{name}`.")
+    discard = None
+    if not pending or pending["phase"] in UNCAPTURED_PHASES:
+        action = "clear the interrupted build record"
+    elif pending.get("discard_reason"):
+        prompt.append(pending["discard_reason"])
+        prompt.append("This step leaves published AMIs and their snapshots untouched.")
+        action = f"discard only the resources for build {build_id}"
+        discard = pending
+    elif not destroy and pending["phase"] != "discarding":
+        action = "verify the pending AMI and keep it if it passes"
+    else:
+        action = "delete the pending AMI and snapshot"
+        discard = pending
+    answer = "0" if discard else "1"
+    prompt.append(f"Type {answer} to {action}. Any other input cancels.")
+    maintenance.confirm("\n".join(prompt), answer)
+    if cleanup_builder:
+        down_builder(name)
+    return discard
+
+
+def recover_images(images, context, plan, *, destroy=False):
+    operations = maintenance.read_operations(INFRA)
+    owners = {builder_workspace_arch(name): operation for name, operation in operations.items()}
+    pending = plan["pending"]
+    attempts = owners | pending
+    if len({entry["build_id"] for entry in attempts.values()}) != len(attempts):
+        raise SessionError("Multiple builders have the same build ID. Check the records in `infra/.amis/`.")
+    with ExitStack() as stack:
+        for arch in ARCHITECTURES:
+            if arch not in attempts:
+                continue
+            attempt, operation = attempts[arch], owners.get(arch)
+            name = attempt["workspace"]
+            if builder_workspace_arch(name) != arch or not valid_session_name(name):
+                raise SessionError("Invalid builder workspace in the recovery record.")
+            if operation:
+                if any(operation[key] != value for key, value in context.items()):
+                    raise SessionError("The interrupted build used a different AWS account, region or profile. "
+                                       "Restore the original AWS settings before retrying.")
+                if any(operation[key] != attempt[key] for key in ("build_id", "workspace")):
+                    raise SessionError("The pending AMI and the interrupted build refer to different builders. "
+                                       "Check the records in `infra/.amis/`.")
+                maintenance.require_inactive(operation)
+            stack.enter_context(lock(f"session-{name}"))
+        if operations != maintenance.read_operations(INFRA):
+            raise SessionError("Builder ownership changed during recovery. You can review the builds with `make status`.")
+        decisions = {}
+        for arch in ARCHITECTURES:
+            if arch in attempts:
+                decisions[arch] = confirm_recovery(context, pending.get(arch), owners.get(arch), destroy=destroy)
+        failures = []
+        for arch, discard in decisions.items():
+            attempt = attempts[arch]
+            build_id = attempt["build_id"]
+            try:
+                if arch in pending:
+                    current = plan["pending"].get(arch)
+                    if not current or any(current[key] != attempt[key] for key in ("workspace", "build_id", "phase")):
+                        raise SessionError(f"Build {build_id} changed after confirmation. You can review it with `make bootstrap`.")
+                    images.recover(build_id, discard=discard)
+                if arch in owners:
+                    maintenance.finish_operation(INFRA, build_id)
+            except ImageError as error:
+                failures.append(f"{arch} · {error}")
+            plan = images.plan(destroy=destroy)
+        if failures:
+            target = "unbootstrap" if destroy else "bootstrap"
+            raise SessionError("\n".join([*failures, f"You can retry recovery with `make {target}`."]))
+    if plan["pending"] or maintenance.read_operations(INFRA):
+        raise SessionError("Some AMI builds remain unresolved. You can check `make status` and recover with `make bootstrap`.")
+    return plan
 
 
 def reconcile_images(context, automatic, ssh_ip, *, destroy=False):
     images = Images(**context)
     plan = images.plan(destroy=destroy)
-    if plan["pending"] or maintenance.read_operation(INFRA):
+    if plan["pending"] or maintenance.read_operations(INFRA):
         prepare("session-init")
-        recover_image(images, context, plan["pending"], destroy=destroy)
-        plan = images.plan(destroy=destroy)
+        plan = recover_images(images, context, plan, destroy=destroy)
     if destroy:
         playbook("check-bootstrap", [], bootstrap_action="unbootstrap")
         rates = {}
@@ -602,13 +802,9 @@ def reconcile_images(context, automatic, ssh_ip, *, destroy=False):
     current = plan
     if plan["build"]:
         prepare("session-init")
-        for arch in plan["build"]:
-            if (arch not in current["build"] or current["active"].get(arch) != plan["active"].get(arch)
-                    or current["sources"] != plan["sources"] or current["inputs"] != plan["inputs"]):
-                raise SessionError("The builder settings or source AMIs changed after approval. Run `make bootstrap` to review the new plan.")
-            build_image(images, context, current, arch, rates["builders"][arch], ssh_ip)
-            current = images.plan()
-    if current["pending"] or current["build"] or set(current["delete"]) - set(plan["delete"]):
+        build_images(images, context, plan, rates["builders"], ssh_ip)
+        current = images.plan()
+    if current["pending"] or maintenance.read_operations(INFRA) or current["build"] or set(current["delete"]) - set(plan["delete"]):
         raise SessionError("The AMI plan changed during the build. Run `make bootstrap` to review it.")
     if current["delete"]:
         images.retire(current)
@@ -658,8 +854,8 @@ def bootstrap(target, options, arguments):
             reconcile_images(context, automatic, options.get("ssh_ip", "self-ip"))
 
 
-def down(name, arguments):
-    playbook("down", arguments, name, bench_preflight_only=False)
+def down(name, arguments, *, log=None):
+    playbook("down", arguments, name, log=log, bench_preflight_only=False)
     if ANSIBLE_PREVIEW.isdisjoint(arguments) and session_record(name) is not None:
         raise SessionError(
             f"Cleanup of `{name}` could not be verified. The instance may still be running. "
@@ -806,20 +1002,16 @@ def run(target, arguments):
             raise SessionError("New instances require the full launch checks. Omit host limits, task overrides and extra variables.")
     with (lock("maintenance", shared=True) if new_session else nullcontext()), lock("project", shared=True), lock(f"session-{name}"):
         record = check_selection(target, options, arguments)
-        if new_session and maintenance.read_operation(INFRA):
+        if new_session and maintenance.read_operations(INFRA):
             raise SessionError("Run `make bootstrap` to recover the interrupted AMI build before launching another instance.")
         prepare("ansible-dependencies", "session-init")
         if target == "down":
             if is_builder(name, record):
-                operation = maintenance.read_operation(INFRA)
-                matching = operation and operation["workspace"] == name
-                if matching:
-                    maintenance.require_inactive(operation)
-                    check_builder_record(name, record, operation, operation["build_id"])
+                operation = check_named_builder(name, record)
                 if not ANSIBLE_PREVIEW.isdisjoint(native):
                     return down(name, native)
                 down_builder(name)
-                if matching:
+                if operation:
                     images = Images(operation["account"], operation["region"], operation["profile"], infra=INFRA)
                     finish_builder_cleanup(images, name, operation["build_id"])
                 return

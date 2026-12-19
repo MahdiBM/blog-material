@@ -4,6 +4,8 @@
     msg: |-
       {{ bench_terraform_error }}
       {{ 'Cleaning up' | bench_color('progress') }} the failed launch…
+  vars:
+    bench_live_progress: "{{ bench_builder }}"
 
 - name: clean-up-failed-launch | Clean up the failed launch
   block:
@@ -75,8 +77,18 @@
       {% if up_market == 'spot' %}
       The Spot service-linked role needs permission to use a customer-managed key.
       {% endif %}
+      {% elif up_launch_code in ['MaxSpotInstanceCountExceeded', 'VcpuLimitExceeded', 'InstanceLimitExceeded'] %}
+      {{ up_instance_type }} needs {{ up_vcpus }} vCPUs. This launch would exceed the {{ up_market | title }} Instance quota in {{ bench_region }}.
+      {% if up_standard_instance %}
+      You can check your quota with `make check-quota` and compare it with the vCPUs already in use.
+      {% else %}
+      Check the {{ up_market | title }} Instance quota for this instance family in AWS Service Quotas.
+      {% endif %}
+      {% if bench_builder %}
+      You can retry the build with `make bootstrap`.
+      {% endif %}
       {% elif bench_builder %}
-      Retry the build with `make bootstrap`.
+      You can retry the build with `make bootstrap`.
       {% elif up_launch_code in ['InsufficientInstanceCapacity', 'SpotMaxPriceTooLow', 'Unsupported'] %}
 
       Your options are:
@@ -91,12 +103,5 @@
       {% if up_other_offers | length > 0 %}
       - Try {{ up_other_offers[0].zone }} at {{ ('$' ~ (up_other_offers[0].price | bench_usd) ~ '/h') | bench_color('price') }} (last Spot price).
         `{{ 'up' | bench_command(zone=up_other_offers[0].zone) }}`
-      {% endif %}
-      {% elif up_launch_code in ['MaxSpotInstanceCountExceeded', 'VcpuLimitExceeded', 'InstanceLimitExceeded'] %}
-      {{ up_instance_type }} needs {{ up_vcpus }} vCPUs. This launch would exceed the {{ up_market | title }} Instance quota in {{ bench_region }}.
-      {% if up_standard_instance %}
-      Run `make check-quota` and check how many vCPUs are already in use.
-      {% else %}
-      Check the {{ up_market | title }} Instance quota for this instance family in AWS Service Quotas.
       {% endif %}
       {% endif %}
