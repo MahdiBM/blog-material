@@ -5,9 +5,9 @@ description = "Ansible setup for the mahdibm-materials benchmark instance"
 requires-python = ">=3.15"
 
 dependencies = [
-    "ansible-core==2.22.0",
+    "ansible-core==2.22.1",
     "jsonschema==4.26.0",
-    "pyyaml==6.0.4",
+    "pyyaml==6.0.5",
 ]
 
 [dependency-groups]
@@ -16,7 +16,7 @@ dev = [
 ]
 
 [tool.uv]
-required-version = "==0.13.10"
+required-version = "==0.14.0"
 
 [tool.ansible-lint]
 skip_list = ["yaml[line-length]"]

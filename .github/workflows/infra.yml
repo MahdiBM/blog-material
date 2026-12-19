@@ -27,9 +27,9 @@ jobs:
           persist-credentials: false
 
       - name: Set up mise
-        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: 2026.11.14
+          version: 2026.12.13
 
       - name: Restore the Terraform providers
         if: ${{ runner.debug != '1' }}
@@ -66,9 +66,9 @@ jobs:
           persist-credentials: false
 
       - name: Set up mise
-        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
-          version: 2026.11.14
+          version: 2026.12.13
 
       - name: Restore Python, the Python packages and the Ansible collections
         if: ${{ runner.debug != '1' }}

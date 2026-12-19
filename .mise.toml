@@ -1,11 +1,20 @@
 min_version = "2026.11.14"
 
 [tools]
-terraform = "1.17.2"
+"conda:bash" = "5.3"
+"conda:curl" = "8.24.0"
+"conda:git" = "2.56.1"
+"conda:make" = "4.4.1"
+"conda:openssh" = "10.6p2"
+"conda:rsync" = "3.5.2"
+jq = "1.8.2"
+terraform = "1.17.3"
 tflint = "0.66.0"
-awscli = "2.42.5"
-uv = "0.13.10"
+awscli = "2.44.5"
+uv = "0.14.0"
 
 [settings]
+activate_aggressive = true
+locked = true
 lockfile = true
 idiomatic_version_file_enable_tools = []

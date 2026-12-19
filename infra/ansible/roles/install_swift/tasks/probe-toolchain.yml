@@ -1,28 +1,19 @@
 ---
 - name: probe-toolchain | Compile and run a minimal Swift program using {{ install_swift__verify_toolchain }}
   ansible.builtin.shell:
-    cmd: |
-      set -eu
-      toolchain={{ (install_swift__env.SWIFTLY_TOOLCHAINS_DIR ~ '/' ~ install_swift__verify_toolchain ~ '/usr/bin') | quote }}
-      for executable in "$toolchain"/{clang,swiftc,swift-package} "$SWIFTLY_BIN_DIR"/{swift,swiftc,swift-package,swiftly}; do
-        if [[ ! -x "$executable" ]]; then
-          printf 'Missing executable %s\n' "$executable" >&2
-          exit 42
-        fi
-      done
-      workspace=$(mktemp -d {{ (install_swift__swiftly_home_dir ~ '/verify-XXXXXXXX') | quote }})
-      trap 'rm -rf -- "$workspace"' EXIT
-      cd "$workspace"
-      printf '%s\n' {{ install_swift__verify_toolchain | quote }} > .swift-version
-      "$toolchain/clang" --version >/dev/null || exit 1
-      "$SWIFTLY_BIN_DIR/swift" package --version >/dev/null || exit 1
-      "$SWIFTLY_BIN_DIR/swiftc" -o probe - <<'SWIFT' || exit 1
-      print("Swift is ready")
-      SWIFT
-      result=$(./probe) || exit 1
-      test "$result" = 'Swift is ready'
+    cmd: "{{ lookup('ansible.builtin.file', install_swift__probe_file) }}"
     executable: /bin/bash
-  environment: "{{ install_swift__env | combine({'LC_ALL': 'C'}) }}"
+  vars:
+    install_swift__probe_file: >-
+      {{ lookup('ansible.builtin.first_found',
+                role_path ~ '/files/probe-toolchain.sh', role_name ~ '/files/probe-toolchain.sh',
+                paths=lookup('ansible.builtin.config', 'DEFAULT_ROLES_PATH')) }}
+  environment: >-
+    {{ install_swift__env | combine({
+      'LC_ALL': 'C',
+      'SWIFT_PROBE_TOOLCHAIN': install_swift__verify_toolchain,
+      'SWIFT_PROBE_WORKSPACE_ROOT': install_swift__swiftly_home_dir,
+    }) }}
   register: install_swift__probe
   changed_when: false
   failed_when: false

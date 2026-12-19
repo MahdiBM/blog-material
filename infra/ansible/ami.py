@@ -53,6 +53,7 @@ BAKED_FILES = (
     "roles/install_swift/tasks/configure.yml",
     "roles/install_swift/tasks/read-installed.yml",
     "roles/install_swift/tasks/probe-toolchain.yml",
+    "roles/install_swift/files/probe-toolchain.sh",
     "roles/install_swift/tasks/finalize.yml",
 )
 ROLE_SESSION_TASKS = {

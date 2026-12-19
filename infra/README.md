@@ -13,10 +13,23 @@ Infrastructure setup, primarily to manually run the benchmarks of the repo on di
 ## Requirements
 
 - `mise` ([install](https://mise.jdx.dev/installing-mise.html)).
-- `bash`, `git`, `ssh`, `curl`, `rsync` and `make` (you likely already have them).
 - An AWS account.
   - You have to choose a region for the infra as well which affects instance availability and pricing.
   - We'll use `us-east-2` in the examples, but there is no silver bullet.
+
+## TL;DR
+
+Read the sections below for more accurate info, but in short, it'll go like this for most people:
+- You ensure you have the [Requirements](#requirements).
+- You run [Installation](#installation), confirm a few things, and wait ~45 minutes to finish.
+  - This adds a constant monthly cost of ~$1-1.5 to your account.
+  - [Uninstallation](#uninstallation) option is also supported.
+- You then have to wait for AWS to accept quota increase and turn on your allocation tags.
+- After the wait is done, you run benchmark instances, ssh into them, then down them.
+  - Via commands like `make up ARGS='--name instance-c9gd --type c9gd.medium' --hours 1`.
+  - You can use commands like `make list-machines ARGS='--min-gen 8 --pmu'` to choose your machines.
+  - You'll be paying for them accordingly (costs are mentioned in the commands).
+    - Typically you'll only be paying for the "Spot" price of instances which is a few times lower than usual.
 
 ## You Don't Need This, But Might In The Future?
 

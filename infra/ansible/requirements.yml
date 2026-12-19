@@ -2,12 +2,11 @@
 collections:
   - name: ansible.posix
     version: "2.2.2"
-  - name: https://github.com/ansible-collections/cloud.terraform.git
-    type: git
-    version: a488a0dc2dbd85ca43ec43f580a077255228c12a
+  - name: cloud.terraform
+    version: "5.0.0"
   - name: community.crypto
-    version: "3.6.0"
+    version: "3.7.0"
   - name: community.general
-    version: "14.0.1"
+    version: "14.1.0"
   - name: community.library_inventory_filtering_v1
     version: "1.1.5"
