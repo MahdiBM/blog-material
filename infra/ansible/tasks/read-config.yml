@@ -1,41 +1,18 @@
 ---
-- name: read-config | Read the benchmark configuration file
-  block:
-    - name: read-config | Parse the configuration JSON
-      ansible.builtin.set_fact:
-        bench_config: "{{ lookup('ansible.builtin.file', bench_config_file, rstrip=false) | from_json }}"
-      vars:
-        ansible_callback_diy_runner_on_ok_msg: ""
-        ansible_callback_diy_runner_on_failed_msg: ""
-  rescue:
-    - name: read-config | Report unreadable configuration
-      ansible.builtin.fail:
-        msg: |-
-          Could not read {{ bench_config_file }} as JSON.
-          {{ ansible_failed_result.msg }}
-
-- name: read-config | Check the configuration keys
-  ansible.builtin.assert:
-    that:
-      - bench_config is mapping
-      - bench_config | list == ['root_volume_size_gib']
-    fail_msg: "{{ bench_config_file }} must contain a JSON object with exactly one key, root_volume_size_gib."
-    quiet: true
+- name: read-config | Validate the benchmark configuration
+  ansible.builtin.command:
+    argv: >-
+      {{ [ansible_playbook_python, bench_ansible_dir ~ '/config.py', bench_config_file]
+         + (['--require-email'] if read_config_require_email | default(false) else []) }}
+  register: bench_config_result
+  changed_when: false
+  check_mode: false
   vars:
     ansible_callback_diy_runner_on_ok_msg: ""
 
-- name: read-config | Check the root disk size
-  ansible.builtin.assert:
-    that:
-      - bench_config.root_volume_size_gib is integer
-      - 8 <= bench_config.root_volume_size_gib <= 65536
-    fail_msg: "root_volume_size_gib in {{ bench_config_file }} must be a whole number from 8 to 65536."
-    quiet: true
-  vars:
-    ansible_callback_diy_runner_on_ok_msg: ""
-
-- name: read-config | Record the root disk size
+- name: read-config | Record the benchmark configuration
   ansible.builtin.set_fact:
-    bench_root_volume_size_gib: "{{ bench_config.root_volume_size_gib }}"
+    bench_config: "{{ bench_config_result.stdout | from_json }}"
+    bench_root_volume_size_gib: "{{ (bench_config_result.stdout | from_json).root_volume_size_gib }}"
   vars:
     ansible_callback_diy_runner_on_ok_msg: ""

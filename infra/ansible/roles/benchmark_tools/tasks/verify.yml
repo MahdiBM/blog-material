@@ -1,0 +1,20 @@
+---
+- name: verify | Verify benchmark helper executables
+  ansible.builtin.command:
+    argv: [test, -x, "{{ item }}"]
+  loop:
+    - /usr/bin/cpupower
+    - /usr/bin/reserve-benchmark-cpus
+    - /usr/bin/run-with-priority
+    - /usr/bin/set-perf-mode
+  changed_when: false
+
+- name: verify | Verify benchmark services are enabled
+  ansible.builtin.command:
+    argv: [systemctl, is-enabled, "{{ item }}"]
+  loop:
+    - reserve-benchmark-cpus.service
+    - set-perf-mode.service
+  register: benchmark_tools_service
+  changed_when: false
+  failed_when: benchmark_tools_service.rc != 0 or benchmark_tools_service.stdout != 'enabled'

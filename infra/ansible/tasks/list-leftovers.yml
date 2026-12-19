@@ -30,11 +30,11 @@
         bench_leftover_instances.rc != 0 or bench_leftover_instances.stdout | from_json | length == 0
         or bench_leftover_instances.attempts | default(1) > leftovers_retries
 
-    - name: list-leftovers | List the volumes that are left
+    - name: list-leftovers | List remaining volumes and volumes AWS is deleting
       ansible.builtin.command:
         argv: >-
           {{ ['aws', 'ec2', 'describe-volumes', '--profile', bench_aws_profile, '--region', bench_region, '--filters',
-              bench_tag_filter, 'Name=status,Values=' ~ (bench_volume_states | join(','))]
+              bench_tag_filter, 'Name=status,Values=' ~ ((bench_volume_states + ['deleting']) | join(','))]
              + leftovers_tag_filter
              + ['--query', 'Volumes | ' ~ leftovers_session_filter ~ '.[VolumeId,State,Tags]', '--output', 'json'] }}
       register: bench_leftover_volumes
@@ -42,7 +42,7 @@
       retries: "{{ leftovers_retries }}"
       delay: 10
       until: >-
-        bench_leftover_volumes.rc != 0 or bench_leftover_volumes.stdout | from_json | length == 0
+        bench_leftover_volumes.rc != 0 or bench_leftover_volumes.stdout | from_json | rejectattr('1', 'equalto', 'deleting') | list | length == 0
         or bench_leftover_volumes.attempts | default(1) > leftovers_retries
 
     - name: list-leftovers | List the schedules that are left
@@ -114,7 +114,8 @@
       ansible.builtin.set_fact:
         bench_remaining_tagged: "{{ bench_leftover_tagged.stdout | from_json }}"
         bench_remaining_instances: "{{ bench_leftover_instances.stdout | from_json }}"
-        bench_remaining_volumes: "{{ bench_leftover_volumes.stdout | from_json }}"
+        bench_remaining_volumes: "{{ bench_leftover_volumes.stdout | from_json | rejectattr('1', 'equalto', 'deleting') | list }}"
+        bench_deleting_volumes: "{{ bench_leftover_volumes.stdout | from_json | selectattr('1', 'equalto', 'deleting') | map('first') | sort }}"
         bench_remaining_schedules: "{{ bench_leftover_schedules.stdout | from_json if bench_leftover_schedules.rc == 0 else [] }}"
         bench_remaining_groups: >-
           {{ bench_leftover_groups.stdout | from_json | selectattr('0', 'match', leftovers_group_pattern) | list
@@ -129,6 +130,9 @@
         bench_leftover_summary: |-
           Instances tagged {{ bench_tag_key }}={{ bench_project }}: {{ bench_remaining_instances | map('first') | join(', ') or 'none' }}
           Volumes tagged {{ bench_tag_key }}={{ bench_project }}: {{ bench_remaining_volumes | map('first') | join(', ') or 'none' }}
+          {% if bench_deleting_volumes %}
+          EBS volumes AWS is deleting · {{ bench_deleting_volumes | join(', ') }}
+          {% endif %}
           Schedules in the group '{{ leftovers_schedule_group }}': {{ bench_remaining_schedules or 'none' }}
           Named schedule groups: {{ bench_remaining_groups or 'none' }}
           Tagged key pairs, security groups, Spot rules and alarms: {{ bench_remaining_tagged | map('first') | join(', ') or 'none' }}

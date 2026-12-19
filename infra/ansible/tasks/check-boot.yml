@@ -1,0 +1,47 @@
+---
+- name: check-boot | Use the original image selection on resume
+  ansible.builtin.set_fact:
+    up_image: "{{ bench_saved_vars.image | default({}, true) }}"
+  when: up_resume | default(false)
+
+- name: check-boot | Check that the saved settings include the AMI and boot mode
+  ansible.builtin.assert:
+    that:
+      - up_image.id is defined
+      - up_image.boot_mode is defined
+      - up_image.mode | default('') == ('builder' if bench_builder else 'ami')
+    quiet: true
+    fail_msg: "Missing saved image settings. Restore the original session variables before resuming."
+
+- name: check-boot | Read the running instance's AMI and boot mode
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ec2
+      - describe-instances
+      - --profile
+      - "{{ bench_aws_profile }}"
+      - --region
+      - "{{ bench_region }}"
+      - --instance-ids
+      - "{{ bench_session_outputs.instance_id }}"
+      - --query
+      - "Reservations[0].Instances[0].{id:ImageId,mode:CurrentInstanceBootMode}"
+      - --output
+      - json
+  register: up_boot
+  changed_when: false
+
+- name: check-boot | Verify the selected AMI and boot mode
+  ansible.builtin.assert:
+    that:
+      - actual.id == up_image.id
+      - actual.mode in bench_hardware.boot_modes | default([], true)
+      - up_image.boot_mode == 'uefi-preferred' or actual.mode == up_image.boot_mode
+    quiet: true
+    fail_msg: >-
+      Expected {{ up_image.id }} ({{ up_image.boot_mode }}).
+      EC2 reported {{ actual.id | default('an unknown AMI', true) }} ({{ actual.mode | default('unknown boot mode', true) }}).
+      Check `{{ 'status' | bench_command }}`. The instance may still be billable.
+  vars:
+    actual: "{{ up_boot.stdout | from_json }}"

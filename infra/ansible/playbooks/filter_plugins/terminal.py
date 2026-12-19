@@ -71,7 +71,6 @@ OPTION_ALIASES = {
     "market": "-m",
     "zone": "-z",
     "ssh_ip": "-s",
-    "harden": "-S",
 }
 
 
@@ -112,8 +111,6 @@ def bench_command(target, **changes):
             if target == "down" and "name" in changes and "--all-sessions" in project_args:
                 project_args.remove("--all-sessions")
             for name, value in changes.items():
-                if name == "harden" and "--no-harden" in project_args:
-                    project_args[project_args.index("--no-harden")] = "--harden"
                 match = option_position(project_args, name)
                 if match is None:
                     project_args.extend(("--" + name.replace("_", "-"), str(value)))
@@ -121,8 +118,6 @@ def bench_command(target, **changes):
                 index, prefix = match
                 if prefix:
                     project_args[index] = f"{prefix}{value}"
-                elif name == "harden" and (index + 1 == len(project_args) or project_args[index + 1].startswith("-")):
-                    project_args.insert(index + 1, str(value))
                 else:
                     project_args[index + 1] = str(value)
         if changes or (original_arguments is not None and options and "ARGS" not in parameters):

@@ -11,6 +11,18 @@
     - name: Check the account that owns the shared resources
       ansible.builtin.import_tasks: ../tasks/check-bootstrap-account.yml
 
+    - name: Record the verified account for image maintenance
+      ansible.builtin.copy:
+        dest: "{{ bench_context_file }}"
+        content: "{{ context | to_json }}\n"
+        mode: "0600"
+      vars:
+        context:
+          account: "{{ bench_account_id }}"
+          region: "{{ bench_region }}"
+          profile: "{{ bench_aws_profile }}"
+      when: bench_context_file is defined
+
     - name: Require the default VPC before bootstrapping
       ansible.builtin.import_tasks: ../tasks/require-default-vpc.yml
       when: bootstrap_action == 'bootstrap'

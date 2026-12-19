@@ -17,6 +17,11 @@
       vars:
         ansible_callback_diy_runner_on_ok_msg: ""
 
+    - name: launch-machine | Announce instance creation
+      ansible.builtin.debug:
+        msg: "  {{ 'Creating' | bench_color('progress') }} the instance…"
+      when: not ansible_check_mode
+
     - name: launch-machine | Apply the session stack
       cloud.terraform.terraform:
         project_path: "{{ bench_terraform_dir }}"
@@ -36,7 +41,6 @@
         up_capacity_retries_exhausted or now().timestamp() + up_capacity_delay >= up_capacity_deadline
       no_log: true
       vars:
-        ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Creating' | bench_color('progress') }} the instance…"
         ansible_callback_diy_runner_retry_msg: >-
           {% set result = ansible_callback_diy.result.output %}  {{ 'InsufficientInstanceCapacity' | bench_color('warning') }} ·
           EC2 has no capacity for {{ up_launch_target }} ·

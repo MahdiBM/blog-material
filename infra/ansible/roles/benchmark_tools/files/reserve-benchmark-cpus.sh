@@ -22,7 +22,11 @@ error() {
   return 0
 }
 
-fatal() { error "$@"; exit 1; }
+fatal() {
+  local -r message="${1:?missing error message}"
+  error "$message"
+  exit 1
+}
 
 readonly benchmark_slice=user.slice
 readonly evicted_units=(system.slice init.scope)

@@ -55,11 +55,11 @@ resource "aws_scheduler_schedule" "warning" {
 
     input = jsonencode({
       TopicArn = module.constants.alerts_topic_arn
-      Subject  = "Session ${terraform.workspace} ends in ${module.constants.warning_minutes} minutes"
+      Subject  = "${local.session_purpose} ${terraform.workspace} ends in ${module.constants.warning_minutes} minutes"
       Message = join("\n", compact([
-        "Session ${terraform.workspace}: ${local.instance_summary} terminates at ${local.deadline}.",
+        "${local.session_purpose} ${terraform.workspace}: ${local.instance_summary} terminates at ${local.deadline}.",
         "Run `${local.session_status}` and confirm the instance ID in this notice before acting.",
-        "Copy results off the instance now. To keep working for one more hour, run `${local.session_extend}` before the deadline.",
+        local.builder ? "If the build has stopped, clean up the builder and check for a pending capture in `make status`." : "Copy results off the instance now. To keep working for one more hour, run `${local.session_extend}` before the deadline.",
         "Run `${local.session_down}` when finished, even if the instance has already terminated.",
         var.alert_cost_summary,
       ]))

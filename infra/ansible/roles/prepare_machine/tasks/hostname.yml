@@ -1,0 +1,27 @@
+---
+- name: hostname | Keep the session hostname across reboots
+  ansible.builtin.copy:
+    dest: /etc/cloud/cloud.cfg.d/99-benchmark-hostname.cfg
+    content: |
+      preserve_hostname: true
+    owner: root
+    group: root
+    mode: "u=rw,g=r,o=r"
+  tags:
+    - hostname
+
+- name: hostname | Resolve the session hostname locally
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '^127\.0\.1\.1\s'
+    line: >-
+      127.0.1.1 {{ prepare_machine_hostname }}{% if '.' in prepare_machine_hostname %} {{ prepare_machine_hostname.split('.')[0] }}{% endif %}
+  tags:
+    - hostname
+
+- name: hostname | Set the instance hostname to the session name
+  ansible.builtin.hostname:
+    name: "{{ prepare_machine_hostname }}"
+    use: systemd
+  tags:
+    - hostname

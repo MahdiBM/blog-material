@@ -1,75 +1,109 @@
 ---
-- name: install-toolchains | Create the directory for swiftly's post-install scripts
-  ansible.builtin.file:
-    path: "{{ install_swift__post_install_dir }}"
-    state: directory
-    mode: "u=rwx,g=,o="
-  become: true
-  become_user: "{{ install_swift__user }}"
+- name: install-toolchains | Check available memory for Swift toolchain downloads
+  ansible.builtin.command: awk '/^MemAvailable:/ { print $2 }' /proc/meminfo
+  register: install_swift__available_memory_kib
+  changed_when: false
+  check_mode: false
 
-- name: install-toolchains | Install the requested Swift toolchains
-  ansible.builtin.command: >-
-    {{ install_swift__swiftly_bin_dir }}/swiftly install {{ __item }}
-    --post-install-file {{ install_swift__post_install_dir }}/{{ __item }}.sh
-  environment: "{{ install_swift__env | combine({'TMPDIR': install_swift__tmpdir}) }}"
-  loop: "{{ install_swift__install_targets }}"
-  loop_control:
-    loop_var: __item
-  register: install_swift__install
-  vars:
-    ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Installing' | bench_color('progress') }} the Swift toolchains…"
-  changed_when: install_swift__install.stdout is search('installed successfully')
-  become: true
-  become_user: "{{ install_swift__user }}"
+- name: install-toolchains | Check available disk space for Swift downloads and extraction
+  ansible.builtin.command:
+    argv: [df, -k, --output=avail, "{{ item }}"]
+  loop:
+    - /tmp
+    - "{{ install_swift__swiftly_home_dir }}"
+  register: install_swift__free_kib
+  changed_when: false
+  check_mode: false
 
-- name: install-toolchains | Find swiftly's post-install scripts
-  ansible.builtin.find:
-    paths: "{{ install_swift__post_install_dir }}"
-    patterns: "*.sh"
-  register: install_swift__post_install_files
-  become: true
-  become_user: "{{ install_swift__user }}"
+- name: install-toolchains | Select the Swift download directory
+  ansible.builtin.set_fact:
+    install_swift__tmpdir: >-
+      {{ '/tmp' if install_swift__available_memory_kib.stdout | int >= install_swift__min_available_memory_mib * 1024
+         and install_swift__free_kib.results[0].stdout_lines | last | int >= install_swift__min_tmp_space_mib * 1024
+         else install_swift__swiftly_home_dir }}
 
-- name: install-toolchains | Read swiftly's post-install scripts
-  ansible.builtin.slurp:
-    src: "{{ __file.path }}"
-  loop: "{{ install_swift__post_install_files.files }}"
-  loop_control:
-    loop_var: __file
-    label: "{{ __file.path }}"
-  register: install_swift__post_install_scripts
-  become: true
-  become_user: "{{ install_swift__user }}"
-
-- name: install-toolchains | Require only package installs in swiftly's post-install scripts
+- name: install-toolchains | Require free disk space for the Swift toolchain
   ansible.builtin.assert:
     that:
-      - __script.content | b64decode | trim is match('^apt-get -y install( [a-z0-9][a-z0-9.+-]*)+$')
-    fail_msg: |-
-      Swift setup stopped because the post-install script doesn't match the expected package install.
-      Review {{ __script.source }} on the instance before retrying `{{ 'up' | bench_command }}`.
-      {{ __script.content | b64decode }}
+      - install_swift__free_kib.results[1].stdout_lines | last | int >= install_swift__min_toolchain_space_mib * 1024
+    fail_msg: >-
+      Swift setup needs at least {{ install_swift__min_toolchain_space_mib }} MiB of free disk space in
+      {{ install_swift__swiftly_home_dir }} for toolchain downloads and extraction.
     quiet: true
-  loop: "{{ install_swift__post_install_scripts.results }}"
-  loop_control:
-    loop_var: __script
-    label: "{{ __script.source }}"
 
-- name: install-toolchains | Install the toolchains' system dependencies
-  ansible.builtin.apt:
-    name: >-
-      {{ install_swift__post_install_scripts.results
-         | map(attribute='content') | map('b64decode') | map('trim')
-         | map('regex_replace', '^apt-get -y install ', '') | map('split', ' ')
-         | flatten | unique | list }}
-    state: present
-  when: install_swift__post_install_scripts.results | length > 0
-  become: true
-  become_user: root
-
-- name: install-toolchains | Remove swiftly's post-install scripts
-  ansible.builtin.file:
-    path: "{{ install_swift__post_install_dir }}"
-    state: absent
+- name: install-toolchains | Prepare the requested Swift toolchains and system libraries
   become: true
   become_user: "{{ install_swift__user }}"
+  block:
+    - name: install-toolchains | Create a fresh directory for Swiftly's post-install scripts
+      ansible.builtin.tempfile:
+        state: directory
+        path: "{{ install_swift__swiftly_home_dir }}"
+        prefix: post-install-
+      register: install_swift__post_install
+
+    - name: install-toolchains | Resolve and install the requested Swift toolchains
+      ansible.builtin.command:
+        argv:
+          - "{{ install_swift__swiftly_bin_dir }}/swiftly"
+          - install
+          - "{{ item }}"
+          - --assume-yes
+          - --format
+          - json
+          - --post-install-file
+          - "{{ install_swift__post_install.path }}/{{ item }}.sh"
+        chdir: /
+      environment: "{{ install_swift__env | combine({'TMPDIR': install_swift__tmpdir}) }}"
+      loop: "{{ install_swift__install_targets }}"
+      register: install_swift__install
+      vars:
+        ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Installing' | bench_color('progress') }} Swift toolchains… Downloads can take a few minutes."
+      changed_when: install_swift__install.rc == 0 and not (install_swift__install.stdout | from_json).alreadyInstalled
+
+    - name: install-toolchains | Find Swiftly's post-install scripts
+      ansible.builtin.find:
+        paths: "{{ install_swift__post_install.path }}"
+        patterns: "*.sh"
+      register: install_swift__post_install_files
+
+    - name: install-toolchains | Read Swiftly's post-install scripts
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ install_swift__post_install_files.files }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: install_swift__post_install_scripts
+
+    - name: install-toolchains | Check that Swiftly's post-install scripts only install packages
+      ansible.builtin.assert:
+        that:
+          - item.content | b64decode | trim is match('^apt-get -y install( [a-z0-9][a-z0-9.+-]*)+$')
+        fail_msg: |-
+          Swift setup stopped. Expected a single `apt-get -y install` command in {{ item.source }}.
+          {{ item.content | b64decode }}
+        quiet: true
+      loop: "{{ install_swift__post_install_scripts.results }}"
+      loop_control:
+        label: "{{ item.source }}"
+
+    - name: install-toolchains | Install the toolchains' system dependencies
+      ansible.builtin.apt:
+        name: >-
+          {{ install_swift__post_install_scripts.results
+             | map(attribute='content') | map('b64decode') | map('trim')
+             | map('regex_replace', '^apt-get -y install ', '') | map('split', ' ')
+             | flatten | unique | list }}
+        state: present
+        cache_valid_time: 3600
+        lock_timeout: "{{ prepare_machine_apt_lock_timeout }}"
+      when: install_swift__post_install_scripts.results | length > 0
+      become: true
+      become_user: root
+
+  always:
+    - name: install-toolchains | Remove Swiftly's post-install scripts
+      ansible.builtin.file:
+        path: "{{ install_swift__post_install.path }}"
+        state: absent
+      when: install_swift__post_install.path is defined

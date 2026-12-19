@@ -81,10 +81,6 @@ output "ssh_user" {
   value = local.ssh_user
 }
 
-output "ubuntu_release" {
-  value = local.ubuntu_release
-}
-
 output "max_hours" {
   value = local.max_hours
 }

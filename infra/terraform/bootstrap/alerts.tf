@@ -3,7 +3,7 @@ resource "aws_sns_topic" "alerts" {
 }
 
 data "aws_iam_policy_document" "alerts" {
-  policy_id = trimspace(file("${path.module}/policy-id.txt"))
+  policy_id = try(jsondecode(file("${path.module}/../../config.json")).bootstrap.policy_id, null)
 
   statement {
     sid = "AccountOwner"

@@ -32,7 +32,7 @@ resource "aws_vpc_security_group_egress_rule" "all" {
 }
 
 resource "aws_instance" "bench" {
-  ami                                  = data.aws_ssm_parameter.ubuntu_ami.insecure_value
+  ami                                  = try(var.image.id, null)
   instance_type                        = var.instance_type
   subnet_id                            = local.subnet_id
   vpc_security_group_ids               = [aws_security_group.ssh.id]
@@ -71,12 +71,30 @@ resource "aws_instance" "bench" {
     delete_on_termination = true
   }
 
-  tags = {
-    Name = module.constants.instance_name
-  }
+  tags = merge({ Name = module.constants.instance_name }, local.builder ? {
+    ("${module.constants.project}-purpose")  = "builder"
+    ("${module.constants.project}-build-id") = var.image.build_id
+  } : {})
 
   lifecycle {
     ignore_changes = [ami, user_data, root_block_device[0].volume_size]
+
+    precondition {
+      condition     = var.image != null
+      error_message = "An explicit prepared AMI or source AMI for a builder is required."
+    }
+
+    precondition {
+      condition = var.image == null ? true : (
+        local.builder ? var.image.id == var.image.source_id : var.image.mode == "ami" && var.image.id != var.image.source_id
+      )
+      error_message = "Sessions must use a prepared AMI distinct from its source. AMI builders must use the source AMI."
+    }
+
+    precondition {
+      condition     = var.root_volume_size_gib >= 16
+      error_message = "The root volume must be at least 16 GiB."
+    }
 
     precondition {
       condition     = !strcontains(terraform.workspace, ".-") && !strcontains(terraform.workspace, "-.")
@@ -86,6 +104,11 @@ resource "aws_instance" "bench" {
     precondition {
       condition     = contains(local.supported_architectures, "x86_64") || contains(local.supported_architectures, "arm64")
       error_message = "${var.instance_type} supports neither x86_64 nor arm64, which the Ubuntu AMIs require."
+    }
+
+    precondition {
+      condition     = !local.builder || var.market == "on-demand"
+      error_message = "AMI builders must use an On-Demand Instance."
     }
   }
 }

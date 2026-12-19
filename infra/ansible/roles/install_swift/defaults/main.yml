@@ -1,16 +1,15 @@
 ---
 install_swift__user: "{{ undef() }}"
 
-install_swift__toolchains:
-  - "6.4.3"
-
-install_swift__default_toolchain: "6.4.3"
+install_swift__version: "6.4.4"
+install_swift__swiftly_version: "1.2.0"
+install_swift__swiftly_sha256:
+  x86_64: 0b26b568811404374c7d7f07276b6aad4145db5d1893a45f307de6a94ca8d9c3
+  arm64: 590d855e03807791f1b84aab77471bf7e31f9e3b22151972526077da296ecf96
 
 install_swift__min_available_memory_mib: 4096
 install_swift__min_tmp_space_mib: 2048
+install_swift__min_toolchain_space_mib: 4096
 
-install_swift__swiftly_version: "1.2.0"
-
-install_swift__swiftly_sha256:
-  x86_64: 0b26b568811404374c7d7f07276b6aad4145db5d1893a45f307de6a94ca8d9c3
-  aarch64: 590d855e03807791f1b84aab77471bf7e31f9e3b22151972526077da296ecf96
+install_swift__exact_version_pattern: '^[0-9]+[.][0-9]+[.][0-9]+\Z'
+install_swift__keep: "{{ [bench_swift_version] + (install_swift__extra_versions | default([])) }}"

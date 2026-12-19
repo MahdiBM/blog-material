@@ -2,6 +2,10 @@ output "instance_id" {
   value = aws_instance.bench.id
 }
 
+output "image" {
+  value = merge(var.image, { id = aws_instance.bench.ami })
+}
+
 output "session_name" {
   value = terraform.workspace
 }

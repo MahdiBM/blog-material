@@ -19,11 +19,19 @@ class SessionTests(unittest.TestCase):
         terraform = infra / "terraform"
         bootstrap = terraform / "bootstrap"
         bootstrap.mkdir(parents=True)
-        policy_id_file = Path(__file__).resolve().parents[1] / "terraform" / "bootstrap" / "policy-id.txt"
-        policy_id = policy_id_file.read_text()
-        (bootstrap / "policy-id.txt").write_text(policy_id)
+        self.config = infra / "config.json"
+        self.config.write_bytes((Path(__file__).resolve().parents[1] / "config.json").read_bytes())
+        self.policy_id = json.loads(self.config.read_bytes())["bootstrap"]["policy_id"]
+        prefix, version = self.policy_id.rsplit("-v", 1)
+        self.other_policy_id = f"{prefix}-v{int(version) + 1}"
         self.bootstrap_state = bootstrap / "terraform.tfstate"
-        self.record_bootstrap({"Id": policy_id.strip()})
+        self.local_config = infra / "config.local.json"
+        self.settings = {
+            "alerts_email": "alerts@example.org", "monthly_budget_usd": 17,
+            "additional_budget_alerts_usd": [3.5, 8],
+        }
+        self.local_config.write_text(json.dumps({"bootstrap": self.settings}))
+        self.record_bootstrap({"Id": self.policy_id})
         self.enterContext(patch.multiple(
             session, INFRA=infra, TERRAFORM=terraform, WORKSPACES=terraform / "terraform.tfstate.d",
             SESSIONS=infra / ".sessions", LOCKS=infra / ".sessions" / ".locks",
@@ -53,12 +61,48 @@ class SessionTests(unittest.TestCase):
             "resources": [{"mode": "managed", "instances": [{}]}],
         }))
 
+    def record_partial(self, name, resources, outputs=None):
+        state = session.state_file(name)
+        state.parent.mkdir(parents=True, exist_ok=True)
+        data = {"version": 4, "resources": resources}
+        if outputs is not None:
+            data["outputs"] = {key: {"value": value} for key, value in outputs.items()}
+        state.write_text(json.dumps(data))
+
     def test_session_record_preserves_partial_prices_and_accepts_older_sessions(self):
         prices = {"disk_hourly_usd": "0.002150537634408602150537634409", "ipv4_hourly_usd": None}
         self.record("arm", additional_prices=prices)
         self.record("default")
         self.assertEqual(session.session_record("arm")["additional_prices"], prices)
         self.assertNotIn("additional_prices", session.session_record("default"))
+
+    def test_interrupted_apply_identifies_the_builder_from_the_matching_instance(self):
+        name = "ami-builder-x86-abc123def456"
+        self.record(name)
+        state = session.state_file(name)
+        data = json.loads(state.read_bytes())
+        tags = {"mahdibm-materials-purpose": "builder", "mahdibm-materials-build-id": "abc123def456"}
+        data["resources"] = [{
+            "mode": "managed", "type": "aws_instance", "name": "bench",
+            "instances": [{"attributes": {"id": f"i-{name}", "ami": "ami-00000001", "tags": tags}}],
+        }]
+        state.write_text(json.dumps(data))
+        self.assertEqual(session.separate_sessions(), ([], [name]))
+        self.assertEqual(session.session_record(name)["image"]["build_id"], "abc123def456")
+        data["outputs"] = {}
+        state.write_text(json.dumps(data))
+        self.assertEqual(session.separate_sessions(), ([], [name]))
+        self.assertNotIn("instance_id", session.session_record(name))
+
+    def test_unreadable_builder_record_warns_without_preventing_the_aws_inventory(self):
+        (session.INFRA / ".amis").mkdir()
+        (session.INFRA / ".amis" / "operation.json").write_text("{")
+        with redirect_stderr(io.StringIO()) as stderr:
+            session.run("status", [])
+        self.assertIn("Cannot verify interrupted maintenance", stderr.getvalue())
+        self.assertIn("playbooks/overview.yml", self.commands.call_args.args[0])
+        with self.assertRaises(session.maintenance.MaintenanceError):
+            session.run("up", ["-n", "test", "-t", "c9g.large"])
 
     def test_existing_sessions_use_the_recorded_root_disk_even_without_a_size_output(self):
         self.record("default")
@@ -67,16 +111,136 @@ class SessionTests(unittest.TestCase):
         data["resources"] = [{
             "mode": "managed", "type": "aws_instance", "name": "bench",
             "instances": [
-                {"attributes": {"id": "i-default", "root_block_device": [{"volume_size": 30}]}},
+                {"attributes": {"id": "i-default", "root_block_device": [{"volume_size": 30, "volume_id": "vol-00000001"}]}},
                 {"attributes": {"id": "i-other", "root_block_device": [{"volume_size": 32}]}},
             ],
         }]
         state.write_text(json.dumps(data))
-        self.assertEqual(session.overview_records()["default"]["root_volume_size_gib"], 30)
+        record = session.overview_records()["default"]
+        self.assertEqual(record["root_volume_size_gib"], 30)
+        self.assertEqual(record["root_volume_id"], "vol-00000001")
+        self.assertNotIn("root_volume_id", session.session_record("default"))
         session.run("status", ["-n", "default"])
         self.assertEqual(json.loads(self.commands.call_args.args[0][-1])["bench_recorded_volume_size_gib"], 30)
         self.record("arm", root_volume_size_gib=32)
         self.assertEqual(session.session_record("arm")["root_volume_size_gib"], 32)
+
+    def test_overview_reports_the_saved_instance_when_apply_has_no_outputs(self):
+        instance_id = "i-00000000000000001"
+        resource = {
+            "mode": "managed", "type": "aws_instance", "name": "bench",
+            "instances": [{"attributes": {
+                "id": instance_id, "arn": f"arn:aws:ec2:us-east-2:123456789012:instance/{instance_id}",
+                "instance_type": "c9g.large", "availability_zone": "us-east-2a", "ami": "ami-00000001",
+                "instance_market_options": [{"market_type": "spot"}],
+                "root_block_device": [{"volume_size": 30, "volume_id": "vol-00000001"}],
+            }}],
+        }
+        expected = {"instance_hint": {
+            "instance_id": instance_id, "account_id": "123456789012", "region": "us-east-2",
+            "instance_type": "c9g.large", "availability_zone": "us-east-2a", "market": "spot",
+            "image": {"id": "ami-00000001"},
+            "root_volume_size_gib": 30, "root_volume_id": "vol-00000001",
+        }}
+        self.record_partial("arm", [resource], outputs={})
+        self.assertEqual(session.overview_records(), {"arm": expected})
+        self.assertEqual(session.session_record("arm"), {})
+        self.record_partial("arm", [resource], outputs={"instance_id": None})
+        self.assertEqual(session.overview_records(), {"arm": expected})
+        self.record_partial("arm", [resource])
+        self.assertEqual(session.overview_records(), {"arm": expected})
+
+    def test_overview_uses_only_the_current_unambiguous_root_instance(self):
+        instance = {"attributes": {"id": "i-00000001"}}
+        other = {"attributes": {"id": "i-00000002"}}
+        resource = {"mode": "managed", "type": "aws_instance", "name": "bench", "instances": [instance]}
+        unrelated = [
+            {**resource, "module": "module.other", "instances": [other]},
+            {**resource, "name": "other", "instances": [other]},
+            {**resource, "mode": "data", "instances": [other]},
+        ]
+        self.record_partial("arm", [*unrelated, {**resource, "instances": [instance, {**other, "deposed": "old"}]}], outputs={})
+        self.assertEqual(session.overview_records(), {"arm": {"instance_hint": {"instance_id": "i-00000001"}}})
+        for instances in ([instance, other], [{**instance, "deposed": "old"}], [{"attributes": {
+            "id": "i-00000001", "tags_all": {"mahdibm-materials-session-costs": "other"},
+        }}]):
+            with self.subTest(instances=instances):
+                self.record_partial("arm", [{**resource, "instances": instances}], outputs={})
+                self.assertEqual(session.overview_records(), {"arm": {}})
+
+    def test_overview_uses_aws_data_from_the_instance_provider(self):
+        provider = 'provider["registry.terraform.io/hashicorp/aws"]'
+        self.record_partial("arm", [
+            {"mode": "managed", "type": "aws_instance", "name": "bench", "provider": provider,
+             "instances": [{"attributes": {"id": "i-00000001", "instance_market_options": []}}]},
+            {"mode": "data", "type": "aws_caller_identity", "name": "current", "provider": provider,
+             "instances": [{"attributes": {"account_id": "123456789012"}}]},
+            {"mode": "data", "type": "aws_region", "name": "current", "provider": f"{provider}.other",
+             "instances": [{"attributes": {"region": "eu-west-1"}}]},
+        ], outputs={})
+        self.assertEqual(session.overview_records()["arm"]["instance_hint"], {
+            "instance_id": "i-00000001", "account_id": "123456789012", "market": "on-demand",
+        })
+
+    def test_overview_reports_only_the_pending_instance_for_the_recorded_build(self):
+        build_id = "abc123def456"
+        name = f"ami-builder-x86-{build_id}"
+        context = {"account": "123456789012", "region": "us-east-2", "profile": "mahdibm-materials"}
+        session.maintenance.record_operation(session.INFRA, context, name, build_id)
+        pending = {"workspace": name, "build_id": build_id, "phase": "cleaned", "source": {"id": "ami-00000001"},
+                   "instance_id": "i-00000001", "image_id": None, "snapshot_id": None}
+        with patch.object(session.Images, "state", return_value={"pending": pending}):
+            record = session.overview_records()[name]
+            self.assertTrue(record["needs_recovery"])
+            image = {"mode": "builder", "build_id": build_id, "id": "ami-00000001", "source_id": "ami-00000001"}
+            self.assertEqual(record["image"], image)
+            self.assertEqual(record["instance_hint"], {
+                "instance_id": "i-00000001", "account_id": "123456789012", "region": "us-east-2", "image": image,
+            })
+            self.assertIsNone(session.session_record(name))
+            pending["workspace"] = f"ami-builder-arm-{build_id}"
+            self.assertNotIn("instance_hint", session.overview_records()[name])
+            pending["workspace"], pending["instance_id"] = name, None
+            record = session.overview_records()[name]
+            self.assertEqual(record["image"], image)
+            self.assertNotIn("instance_hint", record)
+            pending["instance_id"] = "i-00000001"
+            self.record_partial(name, [{
+                "mode": "managed", "type": "aws_instance", "name": "bench", "instances": [{"attributes": {
+                    "id": "i-00000002", "tags": {"mahdibm-materials-purpose": "builder", "mahdibm-materials-build-id": build_id},
+                }}],
+            }], outputs={})
+            record = session.overview_records()[name]
+            self.assertNotIn("image", record)
+            self.assertEqual(record["instance_hint"], {
+                "instance_id": "i-00000002", "image": {"mode": "builder", "build_id": build_id},
+            })
+
+    def test_status_reports_a_pending_capture_even_if_the_owner_record_is_missing(self):
+        build_id = "abc123def456"
+        name = f"ami-builder-x86-{build_id}"
+        images = session.Images("123456789012", "us-east-2", infra=session.INFRA)
+        pending = {
+            "workspace": name, "architecture": "x86_64", "build_id": build_id, "phase": "planned", "started_at": "today",
+            "source": {"id": "ami-00000001", "boot_mode": "uefi-preferred"}, "inputs": {"hash": "a" * 64, "components": {}},
+            "image_id": None, "snapshot_id": None, "instance_id": None,
+        }
+        with images.edit() as state:
+            state["pending"] = pending
+        with session.lock(f"session-{name}"):
+            entry = session.overview_records()[name]
+        self.assertTrue(entry["busy"])
+        self.assertTrue(entry["needs_recovery"])
+        self.assertIn("owner unknown", entry["operation"])
+        self.assertIn("planned", entry["operation"])
+        self.assertNotIn("instance_hint", entry)
+        images.update(build_id, phase="creating", instance_id="i-00000001", image_id="ami-00000002", snapshot_id="snap-00000001")
+        entry = session.overview_records()[name]
+        self.assertNotIn("busy", entry)
+        self.assertEqual(entry["instance_hint"]["instance_id"], "i-00000001")
+        self.assertIn("creating · ami-00000002 · snap-00000001", entry["operation"])
+        self.assertIsNone(session.session_record(name))
+        self.assertIsNone(session.maintenance.read_operation(session.INFRA))
 
     def test_new_launch_selects_only_its_workspace_and_separates_native_flags(self):
         self.record("default")
@@ -105,6 +269,31 @@ class SessionTests(unittest.TestCase):
         self.assertIn("make status", str(error.exception))
         self.commands.assert_not_called()
 
+    def test_new_launch_cannot_skip_or_override_selection(self):
+        for native in (["--start-at-task", "Launch the instance"], ["--step"], ["-e", "bench_builder=true"],
+                       ["--extra-vars=up_image=ami-1234"], ["--skip-tags=always"], ["--limit", "localhost"],
+                       ["--limit=localhost"], ["-l", "localhost"], ["-llocalhost"]):
+            with self.subTest(native=native), self.assertRaisesRegex(session.SessionError, "launch checks"):
+                session.run("up", ["-n", "new", "-t", "c7i.large", "--", *native])
+        self.commands.assert_not_called()
+
+    def test_bulk_cleanup_excludes_verified_builders_and_named_cleanup_still_works(self):
+        builder = "ami-builder-arm-abc123def456"
+        self.record(builder, image={"mode": "builder", "build_id": "abc123def456"})
+        self.record("ami-test")
+        for target, args in (("up", []), ("extend", ["-H", "1"]), ("ssh", []), ("sync", [])):
+            with self.subTest(target=target), self.assertRaisesRegex(session.SessionError, "image builder"):
+                session.run(target, ["-n", builder, *args])
+        with patch.object(session, "playbook", side_effect=self.simulate_teardown) as command:
+            with redirect_stdout(io.StringIO()) as output:
+                session.run("down", ["--all-sessions"])
+            self.assertIn(f"Skipping AMI builders ({builder})", output.getvalue())
+            self.assertEqual(session.session_names(), [builder])
+            self.assertEqual(command.call_args_list[1].args, ("down", [], builder))
+            self.assertTrue(command.call_args_list[1].kwargs["bench_preflight_only"])
+            session.run("down", ["-n", builder])
+            self.assertEqual(session.session_names(), [])
+
     def test_up_and_extend_require_the_current_bootstrap(self):
         self.record("arm")
         commands = (
@@ -118,7 +307,7 @@ class SessionTests(unittest.TestCase):
             elif state == "malformed":
                 self.bootstrap_state.write_text("{")
             else:
-                self.record_bootstrap({"Id": "mahdibm-materials-bootstrap-v1"} if state == "outdated" else {})
+                self.record_bootstrap({"Id": self.other_policy_id} if state == "outdated" else {})
             for target, args in commands:
                 with self.subTest(state=state, target=target, args=args):
                     with self.assertRaises(session.SessionError) as error:
@@ -128,7 +317,7 @@ class SessionTests(unittest.TestCase):
                     self.commands.assert_not_called()
 
     def test_existing_sessions_remain_accessible_with_outdated_bootstrap(self):
-        self.record_bootstrap({"Id": "mahdibm-materials-bootstrap-v1"})
+        self.record_bootstrap({"Id": self.other_policy_id})
         self.record("arm")
         folder = session.directory("arm")
         folder.mkdir(parents=True)
@@ -150,6 +339,27 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(stderr.getvalue().count("make bootstrap"), 1, stderr.getvalue())
         self.assertIsNone(session.session_record("arm"))
 
+    def test_bootstrap_version_check_ignores_the_local_policy_id(self):
+        self.local_config.write_text(json.dumps({"bootstrap": self.settings | {"policy_id": self.other_policy_id}}))
+        session.check_bootstrap("up")
+        self.record_bootstrap({"Id": self.other_policy_id})
+        with self.assertRaisesRegex(session.SessionError, "saved bootstrap version differs"):
+            session.check_bootstrap("up")
+
+    def test_malformed_config_does_not_block_session_cleanup(self):
+        for path, args in ((self.config, ["-n", "arm"]), (self.local_config, ["--all-sessions"])):
+            contents = path.read_bytes()
+            path.chmod(0o600)
+            path.write_text("{")
+            self.record("arm")
+            with self.subTest(config=path.name), redirect_stderr(io.StringIO()), patch.object(
+                session, "playbook", side_effect=self.simulate_teardown,
+            ):
+                session.run("down", args)
+                self.assertIsNone(session.session_record("arm"))
+                self.assertEqual(path.read_text(), "{")
+            path.write_bytes(contents)
+
     def test_skipped_cleanup_cannot_report_success(self):
         self.record("arm")
         for selector in (["-n", "arm"], ["--all-sessions"]):
@@ -168,13 +378,18 @@ class SessionTests(unittest.TestCase):
     def test_snapshot_workspace_is_private_and_removed_on_failure(self):
         self.record("arm")
         for target in ("up", "sync"):
-            with self.subTest(target=target), patch.object(session, "playbook", side_effect=subprocess.CalledProcessError(2, target)) as command:
+            with (
+                self.subTest(target=target),
+                patch.object(session, "playbook", side_effect=subprocess.CalledProcessError(2, target)) as command,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
                 with self.assertRaises(subprocess.CalledProcessError):
                     session.run(target, ["-n", "arm"])
                 self.assertFalse(Path(command.call_args.kwargs["bench_sync_workspace"]).exists())
+                self.assertEqual("without a termination deadline" in stderr.getvalue(), target == "up")
 
     def test_bulk_cleanup_warns_once_with_outdated_bootstrap(self):
-        self.record_bootstrap({"Id": "mahdibm-materials-bootstrap-v1"})
+        self.record_bootstrap({"Id": self.other_policy_id})
         for name in ("arm", "zen"):
             self.record(name)
         with redirect_stderr(io.StringIO()) as stderr, patch.object(session, "playbook", side_effect=self.simulate_teardown):
@@ -233,14 +448,67 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(session.session_names(), ["arm"])
 
     def test_bootstrap_and_diagnostics_work_without_bootstrap_state(self):
+        def apply(command, **kwargs):
+            if command[:2] == ["terraform", "apply"]:
+                self.record_bootstrap({"Id": self.policy_id})
+
+        self.commands.side_effect = apply
+        self.enterContext(patch.object(session, "read_playbook_result", return_value={}))
+        reconcile = self.enterContext(patch.object(session, "reconcile_images"))
         self.bootstrap_state.unlink()
-        (self.bootstrap_state.parent / "terraform.tfvars.json").write_text("{}")
         for target in ("prepare-for-bootstrap", "check-quota", "list-machine-prices", "bootstrap"):
             self.commands.reset_mock()
             with self.subTest(target=target), redirect_stderr(io.StringIO()) as stderr:
                 session.run(target, [])
                 self.commands.assert_called()
                 self.assertEqual(stderr.getvalue(), "")
+        reconcile.assert_called_once_with({}, False, "self-ip")
+
+    def test_bootstrap_passes_only_budget_and_alerts_to_terraform(self):
+        self.enterContext(patch.object(session, "read_playbook_result", return_value={}))
+        reconcile = self.enterContext(patch.object(session, "reconcile_images"))
+        self.local_config.write_text(json.dumps({
+            "bootstrap": self.settings | {"policy_id": self.other_policy_id}, "root_volume_size_gib": 32,
+        }))
+        with patch.dict(os.environ):
+            os.environ.pop("TF_VAR_policy_id", None)
+            session.run("bootstrap", ["--ssh-ip", "192.0.2.3/32", "--", "-auto-approve"])
+        reconcile.assert_called_once_with({}, True, "192.0.2.3/32")
+        invocation, = (call for call in self.commands.call_args_list if call.args[0][:2] == ["terraform", "apply"])
+        env = invocation.kwargs["env"]
+        self.assertEqual(env["TF_VAR_alerts_email"], self.settings["alerts_email"])
+        self.assertEqual(json.loads(env["TF_VAR_monthly_budget_usd"]), 17)
+        self.assertEqual(json.loads(env["TF_VAR_additional_budget_alerts_usd"]), [3.5, 8])
+        self.assertNotIn("TF_VAR_policy_id", env)
+        self.assertNotIn("TF_VAR_root_volume_size_gib", env)
+        self.assertNotIn(self.settings["alerts_email"], invocation.args[0])
+
+    def test_bootstrap_targets_reject_auto_loaded_terraform_variable_files(self):
+        for filename in ("terraform.tfvars", "terraform.tfvars.json", "budget.auto.tfvars", "budget.auto.tfvars.json"):
+            with self.subTest(filename=filename):
+                source = self.bootstrap_state.with_name(filename)
+                source.touch()
+                for target, message in (
+                    ("bootstrap", "config.local.json"),
+                    ("unbootstrap", "Move it out of the bootstrap directory"),
+                ):
+                    with self.subTest(target=target), self.assertRaisesRegex(session.SessionError, message):
+                        session.run(target, ["--", "-auto-approve"])
+                self.commands.assert_not_called()
+                source.unlink()
+
+    def test_bootstrap_refuses_concurrent_config_edits(self):
+        self.enterContext(patch.object(session, "read_playbook_result", return_value={}))
+        reconcile = self.enterContext(patch.object(session, "reconcile_images"))
+
+        def apply(command, **kwargs):
+            if command[:2] == ["terraform", "apply"]:
+                self.local_config.write_text(json.dumps({"bootstrap": self.settings | {"monthly_budget_usd": 25}}))
+
+        self.commands.side_effect = apply
+        with self.assertRaisesRegex(session.SessionError, "changed while Terraform ran"):
+            session.run("bootstrap", ["--", "-auto-approve"])
+        reconcile.assert_not_called()
 
     def test_bootstrap_targets_require_a_separator_before_terraform_options(self):
         for target in ("bootstrap", "unbootstrap"):
@@ -254,7 +522,8 @@ class SessionTests(unittest.TestCase):
                 self.assertFalse(session.LOCKS.exists())
 
     def test_bootstrap_targets_pass_native_options_only_to_the_final_terraform_command(self):
-        (self.bootstrap_state.parent / "terraform.tfvars.json").write_text("{}")
+        self.enterContext(patch.object(session, "read_playbook_result", return_value={}))
+        self.enterContext(patch.object(session, "reconcile_images"))
         native = ["-auto-approve", "-var-file", "file with spaces.tfvars", "--"]
         for target, action in (("bootstrap", "apply"), ("unbootstrap", "destroy")):
             with self.subTest(target=target):

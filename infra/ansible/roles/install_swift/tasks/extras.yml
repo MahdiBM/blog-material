@@ -1,0 +1,87 @@
+---
+- name: extras | Validate each additional Swift toolchain selector
+  ansible.builtin.assert:
+    that:
+      - item is string
+      - item is match(install_swift__selector_pattern)
+    fail_msg: "Unsupported Swift toolchain selector {{ item }}."
+    quiet: true
+  vars:
+    install_swift__selector_pattern: >-
+      ^(?:[0-9]+[.][0-9]+(?:[.][0-9]+)?|(?:main|[0-9]+[.][0-9]+(?:[.](?:[0-9]+|x))?)-snapshot(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?)(?![\s\S])
+  loop: "{{ bench_additional_swift_toolchains }}"
+
+- name: extras | List the Swift toolchains already installed
+  ansible.builtin.import_tasks: read-installed.yml
+
+- name: extras | Find requests for the latest patch or snapshot
+  ansible.builtin.set_fact:
+    install_swift__moving_selectors: >-
+      {{ bench_additional_swift_toolchains | select('search', '(^[0-9]+[.][0-9]+|-snapshot)\Z') | unique }}
+
+- name: extras | Look up the latest matching Swift versions
+  ansible.builtin.command:
+    argv: ["{{ install_swift__swiftly_bin_dir }}/swiftly", list-available, "{{ item }}", --format, json]
+    chdir: /
+  environment: "{{ install_swift__env }}"
+  loop: "{{ install_swift__moving_selectors }}"
+  register: install_swift__availability
+  changed_when: false
+  failed_when: >-
+    install_swift__availability.rc != 0 or
+    (install_swift__availability.stdout | from_json).toolchains | length == 0
+  become: true
+  become_user: "{{ install_swift__user }}"
+
+- name: extras | Collect the requested Swift versions
+  ansible.builtin.set_fact:
+    install_swift__extra_candidates: >-
+      {{ (bench_additional_swift_toolchains | difference(install_swift__moving_selectors))
+         + (install_swift__availability.results | map(attribute='stdout') | map('from_json')
+            | map(attribute='toolchains') | map('first') | map(attribute='version.name') | list) }}
+
+- name: extras | Require exact Swift toolchain versions before installation
+  ansible.builtin.assert:
+    that:
+      - item is match('^(?:[0-9]+[.][0-9]+[.][0-9]+|(?:main|[0-9]+[.][0-9]+(?:[.](?:[0-9]+|x))?)-snapshot-[0-9]{4}-[0-9]{2}-[0-9]{2})\Z')
+    fail_msg: "Swiftly did not resolve an exact version for {{ item }}."
+    quiet: true
+  loop: "{{ install_swift__extra_candidates | unique }}"
+
+- name: extras | Identify which toolchains still need to be installed
+  ansible.builtin.set_fact:
+    install_swift__extra_installs: "{{ install_swift__extra_candidates | difference(install_swift__installed | map(attribute='version.name')) }}"
+    install_swift__extra_versions: "{{ install_swift__extra_candidates | intersect(install_swift__installed | map(attribute='version.name')) }}"
+
+- name: extras | Install missing additional Swift toolchains
+  ansible.builtin.include_tasks: install-toolchains.yml
+  vars:
+    install_swift__install_targets: "{{ install_swift__extra_installs }}"
+  when: install_swift__extra_installs | length > 0
+
+- name: extras | Record the exact extra versions returned by Swiftly
+  ansible.builtin.set_fact:
+    install_swift__extra_versions: >-
+      {{ (install_swift__extra_versions
+         + (install_swift__install.results | map(attribute='stdout') | map('from_json') | map(attribute='version') | list))
+         | unique }}
+  when: install_swift__extra_installs | length > 0
+
+- name: extras | Verify each additional Swift toolchain once
+  ansible.builtin.include_tasks: verify-toolchain.yml
+  loop: "{{ install_swift__extra_versions | reject('equalto', bench_swift_version) | list }}"
+  loop_control:
+    loop_var: install_swift__verify_toolchain
+
+- name: extras | Check whether Ubuntu requested a reboot
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+  register: install_swift__extra_reboot
+  when: install_swift__extra_versions | length > 0
+
+- name: extras | Explain why setup will continue without a reboot
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: Ubuntu requested a reboot. An extra Swift toolchain may have installed
+      system packages that need a restart. Setup will continue without rebooting.
+  when: install_swift__extra_reboot.stat.exists | default(false)

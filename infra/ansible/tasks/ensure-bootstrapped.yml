@@ -34,11 +34,15 @@
       changed_when: false
       failed_when: up_alerts_topic.rc != 0 and '(NotFound)' not in up_alerts_topic.stderr
 
+    - name: ensure-bootstrapped | Read the configured alerts policy ID and address
+      ansible.builtin.import_tasks: read-config.yml
+      when: bench_config is not defined
+
     - name: ensure-bootstrapped | Require the current alerts policy
       ansible.builtin.assert:
         that:
           - up_alerts_topic.rc == 0
-          - up_alerts_policy.Id | default('') == lookup('ansible.builtin.file', bench_terraform_dir ~ '/bootstrap/policy-id.txt') | trim
+          - up_alerts_policy.Id | default('') == bench_config.policy_id
           - up_alerts_policy | bench_alerts_policy_matches(up_alerts_topic_arn, bench_account_id, up_alerts_sources)
         fail_msg: >-
           The once-per-account setup is missing or outdated in region '{{ bench_region }}'.
@@ -72,22 +76,17 @@
       ansible.builtin.assert:
         that:
           - up_confirmed_emails.rc == 0
-          - up_alerts_email | length > 0
-          - up_alerts_email in up_confirmed_emails.stdout | from_json
+          - bench_config.alerts_email_sha256 is not none
+          - bench_config.alerts_email_sha256 in up_confirmed_emails.stdout | from_json | map('hash', 'sha256')
         fail_msg: |-
           {% if up_confirmed_emails.rc != 0 %}
-          Could not verify the alerts email. Check sns:ListSubscriptionsByTopic access, then retry `{{ 'up' | bench_command }}`.
+          Could not verify the alerts email. Check sns:ListSubscriptionsByTopic access, then retry `{{ alerts_retry | default('up' | bench_command) }}`.
           {{ up_confirmed_emails.stderr | trim }}
-          {% elif not up_alerts_email %}
-          Set alerts_email in {{ up_bootstrap_file }} and run `make bootstrap`.
+          {% elif not bench_config.alerts_email_sha256 %}
+          Set bootstrap.alerts_email in infra/config.local.json and run `make bootstrap`.
           {% else %}
-          The email address configured in {{ up_bootstrap_file }} has no confirmed alerts subscription.
-          Confirm AWS's 'Subscription Confirmation' email, then retry `{{ 'up' | bench_command }}`.
+          The address in infra/config.local.json has no confirmed alerts subscription.
+          Open the AWS email and click 'Confirm subscription', then retry `{{ alerts_retry | default('up' | bench_command) }}`.
           If the address changed, run `make bootstrap` first.
           {% endif %}
         quiet: true
-      vars:
-        up_bootstrap_file: "{{ bench_terraform_dir }}/bootstrap/terraform.tfvars.json"
-        up_alerts_email: >-
-          {{ (lookup('ansible.builtin.file', up_bootstrap_file, errors='ignore') | default('{}', true) | from_json).alerts_email
-          | default('') }}

@@ -15,8 +15,9 @@ mock_provider "aws" {
 }
 
 variables {
-  alerts_email       = "alerts@example.com"
-  monthly_budget_usd = 10
+  alerts_email                 = "alerts@example.com"
+  monthly_budget_usd           = 10
+  additional_budget_alerts_usd = []
 }
 
 run "monthly_budget_only" {
@@ -88,7 +89,7 @@ run "bootstrap_version" {
 
   assert {
     condition = (
-      data.aws_iam_policy_document.alerts.policy_id == trimspace(file("${path.module}/policy-id.txt")) &&
+      data.aws_iam_policy_document.alerts.policy_id == jsondecode(file("${path.module}/../../config.json")).bootstrap.policy_id &&
       can(regex("^mahdibm-materials-bootstrap-v[1-9][0-9]*$", data.aws_iam_policy_document.alerts.policy_id))
     )
     error_message = "The SNS policy must record the bootstrap version required by the session commands."

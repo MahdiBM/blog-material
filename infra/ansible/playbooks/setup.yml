@@ -58,7 +58,6 @@
       vars:
         prepare_machine_hostname: "{{ bench_session_name }}"
         prepare_machine_benchmark_user: ubuntu
-        prepare_machine_harden: "{{ bench_harden | bool }}"
       tags:
         - prepare_machine
 
@@ -85,6 +84,7 @@
     - name: Apply performance mode as the benchmark login user
       ansible.builtin.command: /usr/bin/set-perf-mode performance
       become: false
+      when: not bench_builder
       register: setup_perf_mode
       changed_when: setup_perf_mode.stderr_lines | select('match', '^[*][*] applied:') | list | length > 0
       tags:
@@ -94,7 +94,79 @@
     - name: Show the performance mode results
       ansible.builtin.debug:
         msg: "{{ setup_perf_mode.stderr_lines }}"
-      when: setup_perf_mode.stderr_lines | default([]) | length > 0
+      when:
+        - not bench_builder
+        - setup_perf_mode.stderr_lines | default([]) | length > 0
       tags:
         - benchmark_tools
         - set_perf_mode
+
+    - name: Start CPU reservation on the benchmark instance
+      ansible.builtin.systemd_service:
+        name: reserve-benchmark-cpus.service
+        state: started
+      become: true
+      when: not bench_builder
+      tags:
+        - benchmark_tools
+        - cpu_reservation
+
+    - name: Verify benchmark process priority and CPU access
+      ansible.builtin.command: /usr/bin/run-with-priority /usr/bin/true
+      changed_when: false
+      when: not bench_builder
+      tags:
+        - benchmark_tools
+        - run_with_priority
+        - verify
+
+    - name: Verify the instance's deadline timer after setup
+      ansible.builtin.import_tasks: ../tasks/check-deadline-timer.yml
+      vars:
+        deadline_calendar: "{{ hostvars['localhost'].bench_session_outputs.deadline_calendar }}"
+        deadline_timer_error: >-
+          The instance's deadline timer failed during setup. Run `{{ 'status' | bench_command }}` to check the session
+          or `{{ 'down' | bench_command }}` to clean up.
+      tags: always
+
+    - name: Check the builder's termination deadline before cleanup
+      when: bench_builder
+      tags: always
+      delegate_to: localhost
+      vars:
+        bench_region: "{{ hostvars['localhost'].bench_region }}"
+        bench_session_outputs: "{{ hostvars['localhost'].bench_session_outputs }}"
+      block:
+        - name: Verify the instance matches the approved builder
+          ansible.builtin.assert:
+            that:
+              - bench_session_outputs.image.mode == 'builder'
+              - bench_session_outputs.image.build_id == bench_build.image.build_id
+              - bench_session_outputs.image.id == bench_build.image.id
+              - bench_session_outputs.account_id == bench_build.account
+              - bench_session_name == bench_build.workspace
+            fail_msg: The instance does not match the approved builder. No AMI was created.
+            quiet: true
+
+        - name: Verify the builder's AWS termination schedule
+          ansible.builtin.import_tasks: ../tasks/check-termination-schedule.yml
+
+        - name: Check that there is time to stop the builder and create the AMI
+          ansible.builtin.assert:
+            that:
+              - bench_seconds_left | int >= bench_ami_capture_min_seconds | int
+            fail_msg: >-
+              Only {{ bench_time_left }} remains before AWS terminates the builder.
+              Stopping the builder and creating the AMI requires at least {{ bench_ami_capture_min_seconds }} seconds.
+            quiet: true
+
+    - name: Clean up the builder before creating the AMI
+      ansible.builtin.include_role:
+        name: prepare_machine
+        tasks_from: sanitize.yml
+        apply:
+          tags: always
+      vars:
+        prepare_machine_benchmark_user: ubuntu
+      when: bench_builder
+      tags: always

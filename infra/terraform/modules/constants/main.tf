@@ -47,8 +47,7 @@ locals {
   inventory_host_name  = "bench"
   inventory_group_name = "benchmark"
 
-  ssh_user       = "ubuntu"
-  ubuntu_release = "26.04"
+  ssh_user = "ubuntu"
 
   max_hours       = 30
   warning_minutes = 15

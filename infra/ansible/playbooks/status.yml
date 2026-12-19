@@ -67,6 +67,7 @@
           - "Instance type: {{ bench_session_outputs.instance_type | bench_color('value') }}"
           - "{{ bench_hardware_line }}"
           - "Instance ID: {{ bench_session_outputs.instance_id }}"
+          - "{{ bench_image_line }}"
           - "Purchasing option: {{ status_market | title }} Instance"
           - "State: {{ bench_instance_description | bench_color('success' if bench_instance_state == 'running' else 'warning') }}"
           - "Zone: {{ bench_session_outputs.availability_zone | bench_color('value') }}"

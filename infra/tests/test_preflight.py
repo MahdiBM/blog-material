@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import yaml
+
 from infra.tests.test_offers import price_list
 
 
@@ -20,9 +22,15 @@ operation = sys.argv[2]
 responses = json.loads(os.environ["TEST_RESPONSES"])
 if operation == "describe-instances" and "--instance-ids" in sys.argv and "termination" in responses:
     operation = "termination"
+if operation == "describe-images" and "--image-ids" in sys.argv:
+    operation = "describe-images by ID"
 if operation == "get-products":
     service = sys.argv[sys.argv.index("--service-code") + 1]
-    if operation + " " + service in responses:
+    if any("Storage Snapshot" in argument for argument in sys.argv):
+        operation += " snapshots"
+    elif any("marketoption" in argument for argument in sys.argv) and "get-products on-demand" in responses:
+        operation += " on-demand"
+    elif operation + " " + service in responses:
         operation += " " + service
 for fragment in json.loads(os.environ["TEST_AWS_ARGUMENTS"]).get(operation, []):
     if not any(fragment in argument for argument in sys.argv[3:]):
@@ -69,7 +77,8 @@ class PreflightTests(unittest.TestCase):
         result = subprocess.run(
             [
                 "ansible-playbook", "-i", "inventory/benchmark.yml", str(playbook),
-                "-e", json.dumps({"bench_terraform_dir": str(self.root), **variables}),
+                "-e", json.dumps({"bench_terraform_dir": str(self.root), "bench_config_file": str(self.root / "config.json"),
+                                  "bench_ansible_dir": str(ANSIBLE), **variables}),
             ],
             cwd=ANSIBLE, text=True, capture_output=True,
             env={
@@ -86,6 +95,60 @@ class PreflightTests(unittest.TestCase):
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode == 0, succeeds, output)
         return output
+
+    def test_session_settings_and_saved_toolchain_pins_reach_setup(self):
+        config = self.root / "config.json"
+        config.write_bytes((ANSIBLE.parent / "config.json").read_bytes())
+        (self.root / "config.local.json").write_text(json.dumps({
+            "bootstrap": {"alerts_email": "private@example.org"},
+            "root_volume_size_gib": 32, "additional_swift_toolchains": ["6.3"],
+        }))
+        playbook = self.root / "settings.yml"
+        playbook.write_text(f"""
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - ansible.builtin.import_tasks: {ANSIBLE}/tasks/read-config.yml
+      vars:
+        read_config_require_email: true
+    - ansible.builtin.assert:
+        that:
+          - bench_root_volume_size_gib == 32
+          - "'alerts_email' not in bench_config and 'ami_builder_instance_types' not in bench_config"
+          - bench_swift_version == ''
+          - bench_swiftly_version == ''
+          - bench_swiftly_sha256 == ''
+    - ansible.builtin.set_fact:
+        bench_session_outputs:
+          image:
+            swift_version: '6.2.3'
+            swiftly_version: '1.0.2'
+    - ansible.builtin.assert:
+        that:
+          - bench_swift_version == '6.2.3'
+          - bench_swiftly_version == '1.0.2'
+          - bench_swiftly_sha256 == ''
+          - bench_additional_swift_toolchains == ['6.3']
+    - ansible.builtin.set_fact:
+        bench_builder: true
+        bench_config: {{}}
+        bench_session_outputs:
+          image:
+            swift_version: '6.2.3'
+            swiftly_version: '1.0.2'
+            swiftly_sha256: '{"c" * 64}'
+    - ansible.builtin.assert:
+        that:
+          - bench_swift_version == '6.2.3'
+          - bench_swiftly_version == '1.0.2'
+          - bench_swiftly_sha256 == 'c' * 64
+          - bench_additional_swift_toolchains == []
+""")
+        output = self.run_playbook(playbook, succeeds=True, bench_ansible_dir=str(ANSIBLE), bench_config_file=str(config),
+                                   ansible_facts={"architecture": "aarch64"}, install_swift__version="7.8.9",
+                                   install_swift__swiftly_version="2.3.4", install_swift__swiftly_sha256={"arm64": "a" * 64})
+        self.assertNotIn("private@example.org", output)
 
     def test_disk_and_ipv4_pricing_before_launch(self):
         playbook = self.root / "estimate.yml"
@@ -110,9 +173,13 @@ class PreflightTests(unittest.TestCase):
             "get-products AmazonEC2": price_list(("USE2-EBS:VolumeUsage.gp3", "GB-Mo", "0.08")),
             "get-products AmazonVPC": price_list(("USE2-PublicIPv4:InUseAddress", "Hrs", "0.005")),
         })
-        variables = {"bench_region": "us-east-2", "bench_infra_dir": str(self.root), "cost_interruption": "<5%"}
+        variables = {
+            "bench_region": "us-east-2", "bench_infra_dir": str(self.root),
+            "bench_ansible_dir": str(ANSIBLE), "cost_interruption": "<5%",
+        }
         config = self.root / "config.json"
-        config.write_text('{"root_volume_size_gib": 20}')
+        settings = json.loads((ANSIBLE.parent / "config.json").read_text()) | {"root_volume_size_gib": 20}
+        config.write_text(json.dumps(settings))
         output = self.run_playbook(playbook, succeeds=True, **variables)
         self.assertEqual(output.count("20 GiB gp3 disk ~$"), 2)
         self.assertRegex(output, r"Estimated\s+\$0\.0159\s+\$0\.0215\s+\$0\.0374")
@@ -120,7 +187,9 @@ class PreflightTests(unittest.TestCase):
         self.assertIn("surplus credits", output)
         self.assertNotIn("unavailable", output)
 
-        config.write_text('{"root_volume_size_gib": 32}')
+        (self.root / "config.local.json").write_text(json.dumps({
+            "root_volume_size_gib": 32,
+        }))
         output = self.run_playbook(playbook, succeeds=True, **variables)
         self.assertEqual(output.count("32 GiB gp3 disk ~$"), 2)
         self.assertRegex(output, r"Estimated\s+\$0\.0159\s+\$0\.0253\s+\$0\.0412")
@@ -132,6 +201,192 @@ class PreflightTests(unittest.TestCase):
         self.assertIn("32 GiB gp3 disk unavailable · Public IPv4 $0.0050/h", output)
         self.assertIn("Could not read the gp3 price in us-east-2.", output)
         self.assertIn("AccessDenied", output)
+
+    def test_launch_requires_project_images_even_when_ubuntu_is_available(self):
+        ansible = self.root / "ansible"
+        ansible.mkdir()
+        (ansible / "ami.py").write_bytes((ANSIBLE / "ami.py").read_bytes())
+        (ansible / "config.py").symlink_to(ANSIBLE / "config.py")
+        (ansible / "roles").symlink_to(ANSIBLE / "roles")
+        (ansible / "playbooks").symlink_to(ANSIBLE / "playbooks")
+        config = ANSIBLE.parent / "config.json"
+        (self.root / "config.json").write_bytes(config.read_bytes())
+        release = json.loads(config.read_text())["ubuntu_release"]
+        playbook = self.root / "select.yml"
+        playbook.write_text(
+            "- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n"
+            f"    - ansible.builtin.import_tasks: {ANSIBLE}/tasks/select-image.yml\n"
+        )
+        image_id = "ami-1234567890abcdef0"
+        image = {
+            "ImageId": image_id, "OwnerId": "099720109477", "Architecture": "x86_64",
+            "State": "available", "Public": True, "VirtualizationType": "hvm", "RootDeviceType": "ebs",
+            "RootDeviceName": "/dev/sda1", "BootMode": "uefi-preferred",
+            "BlockDeviceMappings": [{"DeviceName": "/dev/sda1", "Ebs": {"VolumeSize": 16}}],
+        }
+        arm = {**image, "ImageId": "ami-00000002", "Architecture": "arm64", "BootMode": "uefi"}
+        self.responses.update({
+            "describe-images": {"Images": []}, "describe-snapshots": {"Snapshots": []},
+            "describe-instances": {"Reservations": []},
+            "get-parameter": {"first": {"Parameter": {"Value": image_id}}, "then": {"Parameter": {"Value": arm["ImageId"]}}},
+            "describe-images by ID": {"first": {"Images": [image]}, "then": {"Images": [arm]}},
+        })
+        self.expected_arguments.update({
+            "get-parameter": ["us-east-2", "mahdibm-materials", f"/aws/service/canonical/ubuntu/server/{release}/stable/current/"],
+            "describe-images by ID": ["--image-ids", "us-east-2"],
+        })
+        output = self.run_playbook(
+            playbook, succeeds=False, bench_account_id="123456789012", bench_region="us-east-2",
+            bench_ansible_dir=str(ansible), up_architecture="x86_64",
+        )
+        self.assertIn("x86_64 · No project AMI is available.", output)
+        self.assertIn("arm64 · No project AMI is available.", output)
+        self.assertIn("Run `make bootstrap`", output)
+
+    def test_resume_verifies_the_original_image_and_firmware_without_a_fresh_lookup(self):
+        playbook = self.root / "boot.yml"
+        playbook.write_text(
+            "- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n"
+            f"    - ansible.builtin.import_tasks: {ANSIBLE}/tasks/check-boot.yml\n"
+        )
+        pinned = {"id": "ami-00000001", "boot_mode": "uefi-preferred", "mode": "ami"}
+        session = {"instance_id": "i-00000001", "image": {"mode": "ami", "id": pinned["id"]}}
+        arguments = {
+            "up_resume": True, "bench_region": "us-east-2", "bench_hardware": {"boot_modes": ["legacy-bios"]},
+            "bench_session_outputs": session, "bench_saved_vars": {"image": pinned},
+        }
+        self.expected_arguments["describe-instances"] = ["i-00000001", "CurrentInstanceBootMode"]
+        for image, mode, succeeds in ((pinned["id"], "legacy-bios", True), ("ami-00000002", "legacy-bios", False),
+                                      (pinned["id"], "uefi", False)):
+            with self.subTest(image=image, mode=mode):
+                self.responses["describe-instances"] = {"id": image, "mode": mode}
+                output = self.run_playbook(playbook, succeeds=succeeds, **arguments)
+                self.assertIn("Verify the selected AMI" if succeeds else "Expected ami-00000001", output)
+        arguments["bench_saved_vars"] = {}
+        self.assertIn("Missing saved image", self.run_playbook(playbook, succeeds=False, **arguments))
+        arguments["bench_saved_vars"] = {"image": {**pinned, "mode": "stock"}}
+        self.assertIn("Missing saved image", self.run_playbook(playbook, succeeds=False, **arguments))
+
+    def test_builder_selection_requires_approved_hardware_and_price(self):
+        playbook = self.root / "builder.yml"
+        playbook.write_text(
+            "- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n"
+            f"    - ansible.builtin.import_tasks: {ANSIBLE}/tasks/select-image.yml\n"
+            "    - ansible.builtin.debug:\n        msg: '{{ up_image.id }}'\n"
+        )
+        image_id = "ami-1234567890abcdef0"
+        build = {
+            "architecture": "arm64", "hourly_price_usd": "0.0723",
+            "image": {"id": image_id, "mode": "builder", "root_volume_size_gib": 16, "boot_mode": "uefi"},
+        }
+        for price, metal, burstable, size, modes, error in (
+            ("0.0723", False, False, 16, ["uefi"], None),
+            ("0.0724", False, False, 16, ["uefi"], "builder specifications or price changed"),
+            ("0.0723", True, False, 16, ["uefi"], "builder specifications or price changed"),
+            ("0.0723", False, True, 16, ["uefi"], "builder specifications or price changed"),
+            ("0.0723", False, False, 15, ["uefi"], "requires a root disk of at least 16 GiB"),
+            ("0.0723", False, False, 16, None, "c7g.large supports no known boot modes"),
+            ("0.0723", False, False, 16, ["legacy-bios"], "c7g.large supports legacy-bios"),
+        ):
+            with self.subTest(price=price, metal=metal, burstable=burstable, size=size, modes=modes):
+                output = self.run_playbook(
+                    playbook, succeeds=error is None, bench_builder=True, bench_build=build,
+                    bench_hardware={"metal": metal, "boot_modes": modes}, bench_root_volume_size_gib=size,
+                    up_instance_type="c7g.large", up_architecture="arm64", up_burstable=burstable, up_hourly_price_usd=price,
+                )
+                self.assertIn(error or image_id, output)
+
+    def test_boot_verifies_the_instance_image_and_actual_firmware(self):
+        playbook = self.root / "boot.yml"
+        playbook.write_text(
+            "- hosts: localhost\n  connection: local\n  gather_facts: false\n  tasks:\n"
+            f"    - ansible.builtin.import_tasks: {ANSIBLE}/tasks/check-boot.yml\n"
+        )
+        instance_id = "i-00000000000000001"
+        image_id = "ami-1234567890abcdef0"
+        self.expected_arguments["describe-instances"] = ["--instance-ids", instance_id, "CurrentInstanceBootMode", "us-east-2"]
+        for expected, actual, supported, reported_image, succeeds in (
+            ("uefi-preferred", "legacy-bios", ["legacy-bios"], image_id, True),
+            ("uefi-preferred", "uefi", ["legacy-bios", "uefi"], image_id, True),
+            ("uefi", "legacy-bios", ["legacy-bios", "uefi"], image_id, False),
+            ("uefi-preferred", "uefi", ["legacy-bios"], image_id, False),
+            ("uefi", "uefi", ["uefi"], "ami-00000000000000001", False),
+        ):
+            with self.subTest(expected=expected, actual=actual, reported_image=reported_image):
+                self.responses["describe-instances"] = {"id": reported_image, "mode": actual}
+                output = self.run_playbook(
+                    playbook, succeeds=succeeds, bench_region="us-east-2",
+                    bench_session_outputs={"instance_id": instance_id}, bench_hardware={"boot_modes": supported},
+                    up_image={"id": image_id, "boot_mode": expected, "mode": "ami"},
+                )
+                if not succeeds:
+                    self.assertIn(f"Expected {image_id} ({expected})", output)
+                    self.assertIn("instance may still be billable", output)
+
+    def test_image_costs_uses_eligible_builders_and_confirmed_alerts(self):
+        region = "us-west-2"
+        account = "123456789012"
+        email = "alerts@example.org"
+        policy_id, policy = self.bootstrap_alerts(account, region, email)
+        self.responses.update({
+            "get-topic-attributes": {"Attributes": {"Policy": json.dumps({**policy, "Id": policy_id})}},
+            "list-subscriptions-by-topic": ["other@example.org"],
+            "describe-instance-type-offerings": ["c7i.large/us-west-2b", "c6i.large/us-west-2b", "c7g.large/us-west-2b"],
+            "describe-instance-types": [
+                {"type": "c7g.large", "architectures": ["arm64"], "metal": False, "burstable": False},
+                {"type": "c6i.large", "architectures": ["x86_64"], "metal": False, "burstable": False},
+            ],
+            "describe-subnets": ["us-west-2b"],
+            "get-products AmazonEC2": price_list(("USW2-EBS:VolumeUsage.gp3", "GB-Mo", "0.08")),
+            "get-products AmazonVPC": price_list(("USW2-PublicIPv4:InUseAddress", "Hrs", "0.005")),
+            "get-products snapshots": price_list(("USW2-EBS:SnapshotUsage", "GB-Mo", "0.05")),
+        })
+        products = []
+        for instance, rate in (("c6i.large", "0.085"), ("c7g.large", "0.0723")):
+            prices = json.loads(price_list((f"USW2-BoxUsage:{instance}", "Hrs", rate)))
+            product = json.loads(prices["PriceList"][0])
+            product["product"]["attributes"].update(instanceType=instance, operatingSystem="Linux", regionCode=region)
+            products.append(json.dumps(product))
+        self.responses["get-products on-demand"] = {"PriceList": products}
+        self.expected_arguments.update({
+            "get-topic-attributes": [f"arn:aws:sns:{region}:{account}:mahdibm-materials-alerts", region],
+            "list-subscriptions-by-topic": [region, "starts_with(SubscriptionArn, 'arn:')"],
+            "describe-instance-type-offerings": [region, "c7i.large", "c7g.large"],
+            "describe-instance-types": ["--instance-types", "c6i.large", "c7g.large"],
+            "describe-subnets": [region, "Name=default-for-az,Values=true"],
+            "get-products on-demand": ["us-east-1", region, "c6i.large,c7g.large", "Linux", "OnDemand"],
+            "get-products AmazonEC2": ["us-east-1", region, "volumeApiName", "gp3"],
+            "get-products AmazonVPC": ["us-east-1", region, "VPCPublicIPv4Address"],
+            "get-products snapshots": ["us-east-1", region, "Storage Snapshot"],
+        })
+        rates = self.root / "image-rates.json"
+        variables = {
+            "bench_account_id": account, "bench_region": region, "image_rates_file": str(rates),
+            "ami_builder_instance_types": {"x86_64": ["c6i.large", "c7i.large"], "arm64": ["c7g.large"]},
+        }
+        images = {"image_architectures": ["x86_64", "arm64"]}
+        output = self.run_playbook("playbooks/image-costs.yml", succeeds=False, **images, **variables)
+        self.assertIn("no confirmed alerts subscription", output)
+        self.assertIn("then retry `make bootstrap`", output)
+        self.assertFalse(rates.exists())
+        self.responses["list-subscriptions-by-topic"] = [email]
+        self.run_playbook("playbooks/image-costs.yml", succeeds=True, **images, **variables)
+        self.assertEqual(json.loads(rates.read_text()), {
+            "builders": {
+                "x86_64": {"instance_type": "c6i.large", "hourly_price_usd": "0.085"},
+                "arm64": {"instance_type": "c7g.large", "hourly_price_usd": "0.0723"},
+            },
+            "snapshot": "0.05", "gp3_monthly_usd_per_gib": "0.08", "ipv4_hourly_usd": "0.005",
+        })
+
+        self.responses["describe-instance-types"][0]["architectures"] = ["x86_64"]
+        output = self.run_playbook("playbooks/image-costs.yml", succeeds=False, **images, **variables)
+        self.assertIn("Could not verify c7g.large as a non-burstable arm64 VM.", output)
+        self.assertIn("image-costs.yml", output)
+
+        self.responses = {"get-products snapshots": self.responses["get-products snapshots"]}
+        self.run_playbook("playbooks/image-costs.yml", succeeds=True, image_architectures=[], **variables)
+        self.assertEqual(json.loads(rates.read_text()), {"builders": {}, "snapshot": "0.05"})
 
     def test_status_without_local_state_suggests_how_to_start(self):
         output = self.run_playbook("playbooks/status.yml", succeeds=True)
@@ -231,6 +486,30 @@ class PreflightTests(unittest.TestCase):
         output = self.run_playbook("playbooks/down.yml", succeeds=True, bench_session_dir=str(self.root / "session"))
         self.assertLess(output.index("Checking AWS for anything left behind"), output.index("── CLEANUP SUMMARY"))
         self.assertLess(output.index("── CLEANUP SUMMARY"), output.index("Session cleanup complete."))
+        self.assertNotIn("Removing session resources", output)
+
+    def test_down_reports_deleting_volumes_separately_from_cleanup_blockers(self):
+        self.responses.update({"describe-instances": [], "list-schedules": []})
+        self.expected_arguments["describe-volumes"] = ["Name=status,Values=creating,available,in-use,deleting"]
+        directory = self.root / "session"
+        for state in ("creating", "available", "in-use", "deleting"):
+            with self.subTest(state=state):
+                directory.mkdir(exist_ok=True)
+                (self.root / "describe-volumes.called").unlink(missing_ok=True)
+                self.responses["describe-volumes"] = {"first": [], "then": [["vol-remaining", state, []]]}
+                deleting = state == "deleting"
+                output = self.run_playbook(
+                    "playbooks/down.yml", succeeds=deleting, bench_session_dir=str(directory),
+                    **({} if deleting else {"leftovers_retries": 0}),
+                )
+                self.assertEqual(directory.exists(), not deleting)
+                if deleting:
+                    self.assertIn("Session cleanup complete.", output)
+                    self.assertIn("EBS volumes AWS is deleting · vol-remaining", output)
+                    self.assertNotIn("retrying", output)
+                else:
+                    self.assertIn("Volumes tagged Project=mahdibm-materials: vol-remaining", output)
+                    self.assertNotIn("Session cleanup complete.", output)
 
     def test_bootstrap_reports_the_correct_login_for_expired_credentials(self):
         for error, command in (("ExpiredToken", "login"), ("SSO session expired", "sso login")):
@@ -261,7 +540,14 @@ class PreflightTests(unittest.TestCase):
         ):
             with self.subTest(topic=topic):
                 self.responses["list-tags-for-resource"] = topic
-                self.run_playbook("playbooks/check-bootstrap.yml", succeeds=True, bootstrap_action="bootstrap")
+                context = self.root / "context.json"
+                self.run_playbook(
+                    "playbooks/check-bootstrap.yml", succeeds=True, bootstrap_action="bootstrap",
+                    bench_context_file=str(context),
+                )
+                self.assertEqual(json.loads(context.read_text()), {
+                    "account": "123456789012", "region": "us-east-2", "profile": "mahdibm-materials",
+                })
 
     def test_bootstrap_rejects_an_unreadable_or_foreign_topic(self):
         self.responses["describe-vpcs"] = ["vpc-default"]
@@ -330,28 +616,148 @@ class PreflightTests(unittest.TestCase):
         self.run_playbook("playbooks/down.yml", succeeds=True, session="ci", bench_session_dir=str(path))
         self.assertFalse(path.exists())
 
-    def recorded_instance(self):
+    def recorded_instance(self, name="ci", saved_tags=None):
         terraform = self.root / "terraform"
         state = {"resources": [{
             "mode": "managed", "type": "aws_instance", "name": "bench",
             "instances": [{"attributes": {"id": "i-test", "arn": "arn:aws:ec2:us-east-2:123456789012:instance/i-test"}}],
         }]}
+        state["resources"][0]["instances"][0]["attributes"]["tags"] = saved_tags or {}
         terraform.write_text(f"#!/usr/bin/env bash\n[ \"$2\" = state ] && [ \"$3\" = pull ] || exit 1\nprintf '%s\\n' '{json.dumps(state)}'\n")
         terraform.chmod(0o700)
         tags = [
             {"Key": "Project", "Value": "mahdibm-materials"},
-            {"Key": "mahdibm-materials-session-costs", "Value": "ci"},
+            {"Key": "mahdibm-materials-session-costs", "Value": name},
         ]
         self.responses.update({
             "describe-instances": {"scoped": [], "by-id": [{"InstanceId": "i-test", "Tags": tags, "State": {"Name": "running"}}]},
             "describe-volumes": [], "list-schedules": [], "list-schedule-groups": [],
         })
         selected = {
-            "session": "ci", "bench_session_exists": True, "bench_preflight_only": True,
-            "bench_session_outputs": {"account_id": "123456789012", "region": "us-east-2", "session_name": "ci"},
+            "session": name, "bench_session_exists": True, "bench_preflight_only": True,
+            "bench_session_outputs": {"account_id": "123456789012", "region": "us-east-2", "session_name": name},
             "bench_session_dir": str(self.root / "session"),
         }
         return selected, tags
+
+    def test_an_unexpected_builder_is_never_treated_as_a_benchmark_for_cleanup(self):
+        selected, tags = self.recorded_instance()
+        tags.append({"Key": "mahdibm-materials-purpose", "Value": "builder"})
+        output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
+        self.assertIn("AWS ownership does not match this session", output)
+
+    def test_builder_cleanup_requires_the_live_attempt_and_purpose(self):
+        saved = {"mahdibm-materials-purpose": "builder", "mahdibm-materials-build-id": "abc123def456"}
+        for name in ("ami-arm-abc123def456", "ami-builder-arm-abc123def456"):
+            with self.subTest(name=name):
+                selected, tags = self.recorded_instance(name, saved)
+                tags.extend({"Key": key, "Value": value} for key, value in saved.items())
+                self.run_playbook("playbooks/down.yml", succeeds=True, **selected)
+                tags[-1]["Value"] = "different"
+                output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
+                self.assertIn("AWS ownership does not match this session for i-test", output)
+
+        selected, _ = self.recorded_instance("ami-builder-arm-012345abcdef", saved)
+        output = self.run_playbook("playbooks/down.yml", succeeds=False, **selected)
+        self.assertIn("The saved builder ID does not match its workspace.", output)
+
+    def test_builder_does_not_announce_skipped_checkout_sync(self):
+        up = ANSIBLE / "playbooks/up.yml"
+        sync = next(entry for entry in yaml.safe_load(up.read_text()) if entry.get("ansible.builtin.import_playbook") == "sync.yml")
+        sync["ansible.builtin.import_playbook"] = str(up.parent / "sync.yml")
+        playbook = self.root / "builder.yml"
+        playbook.write_text(json.dumps([
+            {
+                "hosts": "localhost", "connection": "local", "gather_facts": False,
+                "tasks": [{
+                    "name": "Add the local builder test host",
+                    "ansible.builtin.add_host": {"name": "builder-test", "groups": ["benchmark"], "ansible_connection": "local"},
+                }],
+            },
+            sync,
+        ]))
+        output = self.run_playbook(
+            playbook, succeeds=True, bench_builder=True, bench_repository_dir=str(self.root),
+            bench_session_dir=str(self.root), sync_directory=str(self.root / "checkout"),
+            sync_record_path=str(self.root / "checkout.snapshot"),
+        )
+        self.assertIn("Add the local builder test host", output)
+        self.assertNotIn("CHECKOUT SYNC", output)
+        self.assertNotIn("Syncing the checkout", output)
+        self.assertFalse((self.root / "checkout").exists())
+
+    def test_builder_reports_success_after_cleaning_temporary_files(self):
+        _, cleanup, marker = yaml.safe_load((ANSIBLE / "roles/prepare_machine/tasks/sanitize.yml").read_text())
+        temporary = self.root / "tmp"
+        runtime = self.root / "run"
+        temporary.mkdir()
+        runtime.mkdir()
+        environment = cleanup["environment"]
+        environment["TMPDIR"] = str({"/tmp": temporary, "/run": runtime}[environment.get("TMPDIR", "/tmp")])
+        cleanup["ansible.builtin.shell"] = {
+            "cmd": "mv tmp cleaned",
+            "chdir": str(self.root),
+            "executable": "/bin/bash",
+        }
+        playbook = self.root / "sanitize.yml"
+        playbook.write_text(json.dumps([{
+            "hosts": "localhost", "connection": "local", "gather_facts": False, "tasks": [cleanup, marker],
+        }]))
+        self.run_playbook(
+            playbook, succeeds=True, ansible_become=False, bench_builder=True, bench_region="us-east-2",
+            bench_session_dir=str(self.root), prepare_machine_benchmark_user="ubuntu",
+            bench_build={"image": {"build_id": "test-build"}},
+            bench_session_outputs={"account_id": "123456789012", "instance_id": "i-test", "image": {"id": "ami-source"}},
+        )
+        self.assertTrue((self.root / "cleaned").is_dir())
+        self.assertEqual(json.loads((self.root / "image-ready.json").read_text()),
+                         {"instance_id": "i-test", "build_id": "test-build"})
+
+    def test_builder_announces_reboot_only_when_required(self):
+        role = ANSIBLE / "roles/prepare_machine/tasks"
+        _, package_check, restart = yaml.safe_load((role / "reboot.yml").read_text())
+        package_check["ansible.builtin.stat"]["path"] = "{{ reboot_flag }}"
+        for task in restart["block"]:
+            if "ansible.builtin.reboot" in task:
+                del task["ansible.builtin.reboot"]
+                task["ansible.builtin.debug"] = {"msg": "Would reboot now"}
+            else:
+                self.assertIn("ansible.builtin.debug", task)
+        playbook = self.root / "reboot.yml"
+        playbook.write_text(json.dumps([{
+            "hosts": "localhost",
+            "connection": "local",
+            "gather_facts": False,
+            "tasks": [
+                {"ansible.builtin.set_fact": {
+                    "prepare_machine_missing_kernel_parameters": [],
+                }},
+                package_check,
+                restart,
+            ],
+        }]))
+        flag = self.root / "reboot-required"
+        for required in (False, True):
+            if required:
+                flag.touch()
+            with self.subTest(required=required):
+                output = self.run_playbook(playbook, succeeds=True, reboot_flag=str(flag))
+                self.assertNotIn("Callback dispatch", output)
+                self.assertEqual("Rebooting for package updates" in output, required, output)
+                self.assertEqual("Would reboot now" in output, required, output)
+                if required:
+                    self.assertLess(output.index("Rebooting for package updates"), output.index("Would reboot now"))
+
+    def test_resume_requires_a_recorded_benchmark_ami_before_aws(self):
+        self.responses["get-caller-identity"] = {"first": {}, "then": {}}
+        for outputs in ({}, {"image": {"mode": "stock"}}):
+            with self.subTest(outputs=outputs):
+                output = self.run_playbook(
+                    "playbooks/up.yml", succeeds=False, session="ci", bench_session_exists=True,
+                    bench_options={}, bench_session_outputs=outputs,
+                )
+                self.assertIn("This session has no recorded benchmark AMI", output)
+                self.assertFalse((self.root / "get-caller-identity.called").exists(), output)
 
     def test_down_waits_for_termination_before_destroying_the_schedule(self):
         selected, _ = self.recorded_instance()
@@ -442,10 +848,10 @@ class PreflightTests(unittest.TestCase):
         self.assertIn("AWS termination is unconfirmed", output)
         self.run_playbook(playbook, succeeds=True, bench_region="us-east-2", schedule_required=False)
 
-    def test_new_launch_requires_the_current_policy_and_configured_email(self):
-        topic = "arn:aws:sns:us-east-2:123456789012:mahdibm-materials-alerts"
-        rule = "arn:aws:events:us-east-2:123456789012:rule/mahdibm-materials-spot-interruptions"
-        alarm = "arn:aws:cloudwatch:us-east-2:123456789012:alarm:mahdibm-materials-schedule-errors"
+    def bootstrap_alerts(self, account, region, email):
+        topic = f"arn:aws:sns:{region}:{account}:mahdibm-materials-alerts"
+        rule = f"arn:aws:events:{region}:{account}:rule/mahdibm-materials-spot-interruptions"
+        alarm = f"arn:aws:cloudwatch:{region}:{account}:alarm:mahdibm-materials-schedule-errors"
         policy = {"Statement": [{
             "Sid": "SpotInterruptions", "Effect": "Allow", "Action": "SNS:Publish",
             "Principal": {"Service": "events.amazonaws.com"}, "Resource": topic,
@@ -453,13 +859,17 @@ class PreflightTests(unittest.TestCase):
         }, {
             "Sid": "CloudWatchAlarms", "Effect": "Allow", "Action": "SNS:Publish",
             "Principal": {"Service": "cloudwatch.amazonaws.com"}, "Resource": topic,
-            "Condition": {"ArnLike": {"aws:SourceArn": [alarm, alarm + "-*"]}, "StringEquals": {"aws:SourceAccount": "123456789012"}},
+            "Condition": {"ArnLike": {"aws:SourceArn": [alarm, alarm + "-*"]}, "StringEquals": {"aws:SourceAccount": account}},
         }]}
-        self.responses["list-subscriptions-by-topic"] = ["other@example.org"]
         (self.root / "bootstrap").mkdir()
-        policy_id = (ANSIBLE.parent / "terraform/bootstrap/policy-id.txt").read_text().strip()
-        (self.root / "bootstrap/policy-id.txt").write_text(policy_id + "\n")
-        (self.root / "bootstrap/terraform.tfvars.json").write_text('{"alerts_email": "alerts@example.org"}')
+        policy_id = json.loads((ANSIBLE.parent / "config.json").read_text())["bootstrap"]["policy_id"]
+        (self.root / "config.json").write_bytes((ANSIBLE.parent / "config.json").read_bytes())
+        (self.root / "config.local.json").write_text(json.dumps({"bootstrap": {"alerts_email": email}}))
+        return policy_id, policy
+
+    def test_new_launch_requires_the_current_policy_and_configured_email(self):
+        policy_id, policy = self.bootstrap_alerts("123456789012", "us-east-2", "alerts@example.org")
+        self.responses["list-subscriptions-by-topic"] = ["other@example.org"]
         playbook = self.root / "confirm.yml"
         playbook.write_text(
             "- hosts: localhost\n  gather_facts: false\n  tasks:\n"
@@ -475,7 +885,7 @@ class PreflightTests(unittest.TestCase):
         policy["Id"] = policy_id
         self.responses["get-topic-attributes"]["Attributes"]["Policy"] = json.dumps(policy)
         output = self.run_playbook(playbook, succeeds=False, **account)
-        self.assertIn("Subscription Confirmation", output)
+        self.assertIn("Confirm subscription", output)
         self.assertNotIn("other@example.org", output)
         self.responses["list-subscriptions-by-topic"].append("alerts@example.org")
         self.run_playbook(playbook, succeeds=True, **account)
@@ -483,7 +893,7 @@ class PreflightTests(unittest.TestCase):
         output = self.run_playbook(playbook, succeeds=False, **account)
         self.assertIn("Check sns:ListSubscriptionsByTopic access", output)
         self.assertIn("retry `make up", output)
-        self.assertNotIn("Subscription Confirmation", output)
+        self.assertNotIn("Confirm subscription", output)
 
     def run_launch(
         self, *, apply_error=CAPACITY_ERROR, later_error=None, plan_error="", succeeds=False,
@@ -804,19 +1214,18 @@ esac
         login_error = {"error": "ExpiredToken"}
         self.responses["get-caller-identity"] = {"first": login_error, "then": login_error}
         login_call = self.root / "get-caller-identity.called"
-        keys_error = "exactly one key, root_volume_size_gib"
-        size_error = "a whole number from 8 to 65536"
+        settings = json.loads((ANSIBLE.parent / "config.json").read_text())
         for content, message in (
             (None, "as JSON"),
             ("{", "as JSON"),
-            ("[]", keys_error),
-            ("{}", keys_error),
-            ('{"root_volume_size_gib": 20, "extra": 0}', keys_error),
-            ('{"root_volume_size_gib": true}', size_error),
-            ('{"root_volume_size_gib": "20"}', size_error),
-            ('{"root_volume_size_gib": 20.5}', size_error),
-            ('{"root_volume_size_gib": 7}', size_error),
-            ('{"root_volume_size_gib": 65537}', size_error),
+            ("[]", "must contain a JSON object"),
+            ("{}", "is a required property"),
+            (json.dumps({**settings, "extra": 0}), "Additional properties"),
+            (json.dumps({**settings, "root_volume_size_gib": True}), "is not of type 'integer'"),
+            (json.dumps({**settings, "root_volume_size_gib": "20"}), "is not of type 'integer'"),
+            (json.dumps({**settings, "root_volume_size_gib": 20.5}), "is not of type 'integer'"),
+            (json.dumps({**settings, "root_volume_size_gib": 15}), "less than the minimum of 16"),
+            (json.dumps({**settings, "root_volume_size_gib": 65537}), "greater than the maximum of 65536"),
         ):
             with self.subTest(content=content):
                 if content is not None:
@@ -832,6 +1241,22 @@ esac
         self.assertIn(f"Could not read {config} as JSON.", output)
         self.assertFalse(login_call.exists(), output)
 
-        output = self.run_playbook("playbooks/up.yml", succeeds=False, bench_options={}, bench_session_exists=True, **variables)
+        config.write_text(json.dumps(settings))
+        output = self.run_playbook("playbooks/up.yml", succeeds=False, bench_options={"type": "c8g.xlarge"}, **variables)
+        self.assertIn("bootstrap.alerts_email", output)
+        self.assertIn("make bootstrap", output)
+        self.assertFalse(login_call.exists(), output)
+        (self.root / "config.local.json").write_text(json.dumps({
+            "bootstrap": {"alerts_email": "private @example.org"},
+        }))
+        output = self.run_playbook("playbooks/up.yml", succeeds=False, bench_options={"type": "c8g.xlarge"}, **variables)
+        self.assertIn("bootstrap.alerts_email", output)
+        self.assertNotIn("private @example.org", output)
+        self.assertFalse(login_call.exists(), output)
+
+        output = self.run_playbook(
+            "playbooks/up.yml", succeeds=False, bench_options={}, bench_session_exists=True,
+            bench_session_outputs={"image": {"mode": "ami"}}, **variables,
+        )
         self.assertIn("No active AWS login", output)
         self.assertTrue(login_call.exists(), output)

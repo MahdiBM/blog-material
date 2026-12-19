@@ -1,7 +1,7 @@
 ---
 galaxy_info:
   author: MahdiBM
-  description: Prepares and hardens the mahdibm-materials benchmark instance
+  description: Prepares the mahdibm-materials benchmark instance
   license: MIT-0
   min_ansible_version: "2.22"
   platforms:
@@ -12,5 +12,4 @@ galaxy_info:
 dependencies: []
 
 collections:
-  - devsec.hardening
   - ansible.posix

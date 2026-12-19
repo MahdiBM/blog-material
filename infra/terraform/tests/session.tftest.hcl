@@ -14,9 +14,6 @@ mock_provider "aws" {
   mock_data "aws_subnets" {
     defaults = { ids = ["subnet-mock"] }
   }
-  mock_data "aws_ssm_parameter" {
-    defaults = { insecure_value = "ami-1234567890abcdef0" }
-  }
   mock_resource "aws_instance" {
     override_during = plan
     defaults = {
@@ -50,6 +47,13 @@ variables {
   ssh_client_public_key = "ssh-ed25519 offline-placeholder"
   ssh_host_public_key   = "ssh-ed25519 offline-placeholder"
   ssh_host_private_key  = "BEGIN OPENSSH PRIVATE KEY offline-placeholder"
+  image = {
+    id              = "ami-00000000000000001"
+    source_id       = "ami-1234567890abcdef0"
+    mode            = "ami"
+    swift_version   = "6.4.4"
+    swiftly_version = "1.2.0"
+  }
 }
 run "spot" {
   command = plan
@@ -185,6 +189,121 @@ run "on_demand" {
     error_message = "On-Demand Instances should have no Spot Instance interruption rule."
   }
 }
+run "prepared_image" {
+  command = plan
+  variables {
+    market               = "spot"
+    root_volume_size_gib = 16
+  }
+  assert {
+    condition = (
+      aws_instance.bench.ami == var.image.id &&
+      output.root_volume_size_gib == 16 &&
+      output.image == var.image &&
+      output.image.swiftly_sha256 == null
+    )
+    error_message = "Prepared sessions must use the exact verified AMI and retain its provenance and toolchain pins."
+  }
+}
+run "image_builder" {
+  command = plan
+  variables {
+    market               = "on-demand"
+    root_volume_size_gib = 16
+    image = {
+      id              = "ami-1234567890abcdef0"
+      source_id       = "ami-1234567890abcdef0"
+      mode            = "builder"
+      swift_version   = "6.4.4"
+      swiftly_version = "1.3.7"
+      swiftly_sha256  = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      build_id        = "test-build"
+    }
+  }
+  assert {
+    condition = (
+      aws_instance.bench.ami == var.image.source_id &&
+      output.root_volume_size_gib == 16 &&
+      output.image == var.image &&
+      aws_instance.bench.tags["mahdibm-materials-purpose"] == "builder" &&
+      aws_instance.bench.tags["mahdibm-materials-build-id"] == "test-build" &&
+      module.constants.tags.session["mahdibm-materials-costs"] == "session"
+    )
+    error_message = "A builder must retain source and build identity alongside the session cost tag."
+  }
+  assert {
+    condition = (
+      strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Subject, "AMI builder") &&
+      strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, local.session_down) &&
+      !strcontains(jsondecode(aws_scheduler_schedule.warning.target[0].input).Message, local.session_extend)
+    )
+    error_message = "The builder deadline alert must identify the builder and explain how to clean it up."
+  }
+}
+run "reject_missing_image" {
+  command = plan
+  variables {
+    market = "spot"
+    image  = null
+  }
+  expect_failures = [aws_instance.bench]
+}
+run "reject_stock_image" {
+  command = plan
+  variables {
+    market = "spot"
+    image  = merge(run.prepared_image.image, { mode = "stock", id = run.prepared_image.image.source_id })
+  }
+  expect_failures = [aws_instance.bench]
+}
+run "reject_source_as_prepared_image" {
+  command = plan
+  variables {
+    market = "spot"
+    image  = merge(run.prepared_image.image, { id = run.prepared_image.image.source_id })
+  }
+  expect_failures = [aws_instance.bench]
+}
+run "reject_prepared_image_for_builder" {
+  command = plan
+  variables {
+    market = "on-demand"
+    image  = merge(run.image_builder.image, { id = run.prepared_image.image.id })
+  }
+  expect_failures = [aws_instance.bench]
+}
+run "reject_spot_builder" {
+  command = plan
+  variables {
+    market = "spot"
+    image  = run.image_builder.image
+  }
+  expect_failures = [aws_instance.bench]
+}
+run "reject_invalid_swift_pin" {
+  command = plan
+  variables {
+    market = "spot"
+    image  = merge(run.prepared_image.image, { swift_version = "6.4" })
+  }
+  expect_failures = [var.image]
+}
+run "reject_invalid_swiftly_pin" {
+  command = plan
+  variables {
+    market = "spot"
+    image  = merge(run.prepared_image.image, { swiftly_version = "1.2.0-snapshot" })
+  }
+  expect_failures = [var.image]
+}
+run "reject_invalid_swiftly_checksum" {
+  command = plan
+  variables {
+    market = "spot"
+    image  = merge(run.prepared_image.image, { swiftly_sha256 = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF" })
+  }
+  expect_failures = [var.image]
+}
 run "partial_additional_prices" {
   command = plan
   variables {
@@ -206,9 +325,9 @@ run "root_disk_too_small" {
   command = plan
   variables {
     market               = "on-demand"
-    root_volume_size_gib = 7
+    root_volume_size_gib = 15
   }
-  expect_failures = [var.root_volume_size_gib]
+  expect_failures = [aws_instance.bench]
 }
 run "root_disk_too_large" {
   command = plan
@@ -253,5 +372,9 @@ run "extend_legacy_disk" {
   assert {
     condition     = aws_instance.bench.root_block_device[0].volume_size == 30 && output.root_volume_size_gib == 30
     error_message = "Extending a session or updating SSH access must preserve its existing root volume size."
+  }
+  assert {
+    condition     = output.image == run.launch_legacy_disk.image
+    error_message = "Extending a session or updating SSH access must preserve its prepared AMI provenance."
   }
 }

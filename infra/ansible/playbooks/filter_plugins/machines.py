@@ -266,6 +266,18 @@ def on_demand_products(raw):
     return products
 
 
+def bench_image_rates(builders, pricing, regional, snapshots):
+    snapshot = regional_price(snapshots, "EBS:SnapshotUsage", "GB-Mo")
+    rates = {"builders": {}, "snapshot": str(snapshot) if snapshot else None, **regional}
+    products = on_demand_products(pricing) if builders else {}
+    for arch, kind in builders.items():
+        price = products.get(kind, (None,))[0]
+        if not price:
+            raise ValueError(f"Missing or ambiguous On-Demand price for {kind}.")
+        rates["builders"][arch] = {"instance_type": kind, "hourly_price_usd": str(price)}
+    return rates
+
+
 def instance_generation(name):
     match = re.match(r"[a-z]+(\d+)", name)
     return int(match[1]) if match else 0
@@ -572,7 +584,8 @@ def bench_standard_usage(instances, pattern):
     return usage
 
 
-def bench_session_table(sessions, instances, prices, now, palette, *, cost_heading, hardware=None, regional_prices=None):
+def bench_session_table(sessions, instances, prices, now, palette, *, cost_heading, hardware=None, regional_prices=None,
+                        inventory_warnings=()):
     current_time = datetime.fromtimestamp(now, UTC)
     states = {item["id"]: item["state"] for item in instances or []}
     zones = {}
@@ -585,7 +598,10 @@ def bench_session_table(sessions, instances, prices, now, palette, *, cost_headi
     estimated = maximum = additional = Decimal(0)
     additional_label = "disk"
     burstable = False
-    for name, session in sessions.items():
+    builders = {name for name, record in sessions.items()
+                if record.get("operation") or (record.get("image") or {}).get("mode") == "builder"}
+    for name in sorted(sessions, key=builders.__contains__):
+        session = sessions[name]
         kind, zone = session.get("instance_type", "-"), session.get("availability_zone", "-")
         market = session.get("market", "-")
         state = states.get(session.get("instance_id"), "unknown" if instances is None else "not found")
@@ -593,15 +609,17 @@ def bench_session_table(sessions, instances, prices, now, palette, *, cost_headi
             state = "starting" if session.get("busy") else "incomplete"
         if session.get("invalid"):
             state = "invalid state"
+        if session.get("inventory_conflict"):
+            state = "conflict"
         estimate = limit = remaining = "-"
         if state in ("running", "pending", "stopped"):
             session = bench_priced_session(session, regional_prices or {})
             rate, cap, extra = hourly_costs(session, state, rates.get((kind, zone)), current_time)
+            if session.get("deadline_unix") and (name in builders or state != "stopped"):
+                seconds = int(session["deadline_unix"]) - now
+                hours, remainder = divmod(seconds, 3600)
+                remaining = f"{hours:02}:{remainder // 60:02}:{remainder % 60:02}" if seconds > 0 else "passed"
             if state != "stopped":
-                if session.get("deadline_unix"):
-                    seconds = int(session["deadline_unix"]) - now
-                    hours, remainder = divmod(seconds, 3600)
-                    remaining = f"{hours:02}:{remainder // 60:02}:{remainder % 60:02}" if seconds > 0 else "passed"
                 additional_label = "disk and public IPv4"
                 burstable = burstable or bool(re.match(r"^t[0-9]", kind))
             additional = combined_price(additional, extra)
@@ -618,6 +636,8 @@ def bench_session_table(sessions, instances, prices, now, palette, *, cost_headi
     widths = [max(map(len, column)) for column in zip(*rows)]
     lines = []
     for index, row in enumerate(rows):
+        if index and row[0] in builders and rows[index - 1][0] not in builders:
+            lines.append(highlight("TEMPORARY IMAGE BUILDERS", palette.get("heading"), bold=True))
         state_color = "success" if row[4] == "running" else "warning"
         styles = ("value", None, None, None, state_color, "error" if row[5] == "passed" else "limit", "price", "limit")
         cells = []
@@ -627,9 +647,32 @@ def bench_session_table(sessions, instances, prices, now, palette, *, cost_headi
         lines.append("  ".join(cells))
         if index and sessions[row[0]].get("instance_id") and row[1] != "-":
             lines.append("  " + bench_session_hardware((hardware or {}).get(row[1]), palette))
-    if not sessions:
+        if index and row[0] in builders:
+            builder = sessions[row[0]]
+            if builder.get("operation"):
+                lines.append(f"  {builder['operation']}")
+            if builder.get("inventory_conflict"):
+                recovery = "Verify the builder ID and tags before cleanup."
+            elif builder.get("busy"):
+                recovery = "Build in progress."
+            elif builder.get("needs_recovery"):
+                recovery = "Run `make bootstrap` in a terminal to recover this AMI build."
+            else:
+                recovery = f"Clean up with `make down ARGS='--name {row[0]}'`."
+            lines.append(f"  {builder.get('instance_id', 'Instance ID unavailable')} · {recovery}")
+        if index and sessions[row[0]].get("instance_hint") and row[4] not in ("terminated", "shutting-down"):
+            identifier = "" if row[0] in builders else f"{sessions[row[0]]['instance_id']} · "
+            lines.append(highlight(f"  {identifier}Incomplete launch. Check whether AWS has scheduled termination.", palette.get("warning")))
+    if not sessions and not inventory_warnings:
         lines.append("No sessions recorded in this checkout. `make list-machines` shows available instance types.")
-    else:
+    if inventory_warnings:
+        if not sessions:
+            lines.clear()
+        lines.append(highlight("AWS RESOURCES TO CHECK", palette.get("warning"), bold=True))
+        lines.extend(f"  {message}" for message in inventory_warnings)
+        lines.append("  AWS may still be billing for these resources. Check the IDs in AWS, then clean up from the original checkout.")
+        estimated = maximum = additional = None
+    if sessions:
         total = highlight(cost(estimated), palette.get("warning" if estimated is None else "price"), bold=True)
         cap = highlight(cost(maximum, maximum=True), palette.get("warning" if maximum is None else "limit"), bold=True)
         lines.extend(("", cost_heading))
@@ -640,13 +683,15 @@ def bench_session_table(sessions, instances, prices, now, palette, *, cost_headi
             lines.append(highlight(f"  Includes ~{cost(additional)} for {additional_label}.", palette.get("additional"), bold=True))
         if burstable:
             lines.append(highlight("  Excludes any surplus CPU credits for burstable instances.", palette.get("warning")))
-        lines.append("For details, run `make status ARGS='-n <name>'`.")
+        if any(not session.get("instance_hint") and session.get("instance_id") for session in sessions.values()):
+            lines.append("For details, run `make status ARGS='-n <name>'`.")
     return "\n".join(lines)
 
 
 class FilterModule:
     def filters(self):
         return {
+            "bench_image_rates": bench_image_rates,
             "bench_additional_prices": bench_additional_prices,
             "bench_price_services": bench_price_services,
             "bench_priced_session": bench_priced_session,

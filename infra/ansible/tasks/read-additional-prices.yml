@@ -49,4 +49,4 @@
       WARNING: Could not read the {{ price_names[result.__service] }} price in {{ bench_region }}.
       {{ result.stderr | trim or 'Expected one positive USD rate.' }}
       {% endfor %}
-  when: missing_prices | trim | length > 0
+  when: missing_prices | default('', true) | trim | length > 0

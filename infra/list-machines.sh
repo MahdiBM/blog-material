@@ -67,7 +67,9 @@ terminal_background() {
   local -r channel='([[:xdigit:]]{2})[[:xdigit:]]{0,2}'
   local -r pattern=$'^\e]11;rgb:'"${channel}/${channel}/${channel}"
   if [[ $reply =~ $pattern ]]; then
-    local -r red=$((16#${BASH_REMATCH[1]})) green=$((16#${BASH_REMATCH[2]})) blue=$((16#${BASH_REMATCH[3]}))
+    local -r red=$((16#${BASH_REMATCH[1]}))
+    local -r green=$((16#${BASH_REMATCH[2]}))
+    local -r blue=$((16#${BASH_REMATCH[3]}))
     if (( 299 * red + 587 * green + 114 * blue >= 128000 )); then
       printf 'light'
     else
@@ -92,6 +94,7 @@ if [[ -t 1 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
     MACHINES_COLOR=true
   fi
 fi
+readonly MACHINES_COLOR truecolor
 
 while (( $# )); do
   case "$1" in
@@ -111,7 +114,9 @@ while (( $# )); do
       shift 2
       ;;
     -f|--family)
-      [[ ${2-} =~ ^[a-z][a-z0-9-]*(,[a-z][a-z0-9-]*)*$ ]] || fatal '--family expects prefixes like c,m'
+      if [[ ! ${2-} =~ ^[a-z][a-z0-9-]*(,[a-z][a-z0-9-]*)*$ ]]; then
+        fatal '--family expects prefixes like c,m'
+      fi
       MACHINES_FAMILY=$2
       shift 2
       ;;
@@ -127,6 +132,8 @@ while (( $# )); do
     *) fatal "unknown option '$1'" ;;
   esac
 done
+readonly MACHINES_MIN_GEN MACHINES_MAX_GEN MACHINES_MIN_CPU MACHINES_MAX_CPU
+readonly MACHINES_FAMILY MACHINES_ARCH MACHINES_BARE_METAL MACHINES_PMU use_pager
 
 if [[ -n $MACHINES_MAX_GEN ]] && (( MACHINES_MIN_GEN > MACHINES_MAX_GEN )); then
   fatal '--min-gen cannot exceed --max-gen'
@@ -148,10 +155,12 @@ fi
 if [[ $truecolor == true ]]; then
   MACHINES_BACKGROUND=$(terminal_background)
 fi
+readonly MACHINES_BACKGROUND progress
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 status=0
 output=$(make --no-print-directory --silent list-machine-prices ARGS=) || status=$?
+readonly output status
 if [[ -n $progress ]]; then
   printf '%*s\r' "${#progress}" '' >&2
 fi
@@ -160,6 +169,7 @@ if (( status != 0 )); then
   exit "$status"
 fi
 
+declare -a pager
 IFS=' ' read -r -a pager <<< "${PAGER:-less -FS}"
 if [[ $use_pager == true && -t 1 && ${#pager[@]} -gt 0 ]] && command -v "${pager[0]}" >/dev/null; then
   if [[ $MACHINES_COLOR == true && ${pager[0]##*/} == less ]]; then

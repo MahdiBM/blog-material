@@ -2,7 +2,7 @@
 - name: read-machine-offerings | Read which zones offer each instance type
   ansible.builtin.command:
     argv: >-
-      {{ ['aws', 'ec2', 'describe-instance-type-offerings', '--profile', bench_aws_profile,
+      {{ ['aws', 'ec2', 'describe-instance-type-offerings', '--profile', bench_aws_profile, '--region', bench_region,
           '--location-type', 'availability-zone', '--query', "InstanceTypeOfferings[].join('/', [InstanceType, Location])",
           '--output', 'json'] + machine_offerings_filters }}
   vars:
@@ -20,6 +20,8 @@
       - describe-subnets
       - --profile
       - "{{ bench_aws_profile }}"
+      - --region
+      - "{{ bench_region }}"
       - --filters
       - Name=default-for-az,Values=true
       - Name=state,Values=available

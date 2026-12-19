@@ -12,7 +12,18 @@ bench_default_market: spot
 bench_markets:
   - spot
   - on-demand
-bench_harden: "{{ bench_options.harden | default('no') }}"
+bench_builder: false
+bench_ami_capture_min_seconds: 180
+bench_new_session: "{{ not bench_builder and bench_options.type is defined }}"
+bench_session_image: "{{ hostvars['localhost'].bench_session_outputs.image | default(bench_recorded_image | default({}), true) }}"
+bench_additional_swift_toolchains: "{{ [] if bench_builder else hostvars['localhost'].bench_config.additional_swift_toolchains }}"
+bench_swift_version: "{{ bench_session_image.swift_version | default('') }}"
+bench_swiftly_version: "{{ bench_session_image.swiftly_version | default('') }}"
+bench_swiftly_sha256: "{{ bench_session_image.swiftly_sha256 | default('') }}"
+bench_image_line: >-
+  Image: {{ {'ami': 'Preconfigured AMI', 'builder': 'AMI builder'}.get(bench_session_image.mode | default(''), 'AMI') }}
+  · {{ bench_session_image.id | default('ID unavailable') }}{{ ' · Ubuntu source ' ~ bench_session_image.source_id
+  if bench_session_image.mode | default('') == 'ami' else '' }}
 bench_quota_request_steps: [96, 192]
 bench_standard_quota_codes:
   spot: L-34B43A08
@@ -34,6 +45,7 @@ bench_recommended_instance_types:
   c7g.metal: arm64, Graviton3
 
 bench_infra_dir: "{{ playbook_dir | dirname | dirname }}"
+bench_ansible_dir: "{{ playbook_dir | dirname }}"
 bench_repository_dir: "{{ bench_infra_dir | dirname }}"
 bench_terraform_dir: "{{ bench_infra_dir }}/terraform"
 bench_config_file: "{{ bench_infra_dir }}/config.json"

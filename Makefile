@@ -36,14 +36,15 @@ help:
 	@command_color='' reset=''; \
 	if $(call supports_color,1); then command_color=$$'\033[1;36m'; reset=$$'\033[0m'; fi; \
 	printf "$${command_color}%-44s$${reset}%s\n" \
-		'make install' 'install the pinned tools with mise' \
+		'make install' 'install the pinned tools and create infra/config.local.json if missing' \
 		'make aws ARGS="..."' 'run the AWS CLI through mise with the $(aws_profile) profile' \
 		"make aws ARGS='login'" 'sign in to AWS with the $(aws_profile) profile' \
 		'make prepare-for-bootstrap' 'print AWS commands for Standard quotas, access to Spot Instances and cost tags' \
 		'make check-quota' 'show Standard vCPU quotas, request history and access to Spot Instances' \
 		'make list-machines' 'compare EC2 instance types and prices (see `make list-machines ARGS=--help`)' \
-		'make bootstrap' 'alerts and budget, once per account (infra/README.md)' \
-		'make unbootstrap' 'remove the once-per-account setup after removing all sessions' \
+		'make bootstrap' 'set up alerts, the budget and prepared AMIs (see infra/README.md)' \
+		'    -s, --ssh-ip <ranges>' 'allow SSH to AMI builders from self-ip or comma-separated CIDRs' \
+		'make unbootstrap' 'remove AMIs, snapshots and shared resources after session cleanup' \
 		"make up ARGS='-n <name> -t <type>'" 'create, set up and sync a new instance (Spot by default)' \
 		"make up ARGS='-n <name>'" 'resume setup of an existing session' \
 		'    -n, --name <name>' 'choose a session name, also used as the instance hostname' \
@@ -52,16 +53,15 @@ help:
 		'    -m, --market <name>' 'choose spot (default) or on-demand' \
 		'    -z, --zone <zone>' 'choose an availability zone' \
 		'    -s, --ssh-ip <ranges>' 'allow SSH from self-ip or comma-separated CIDRs' \
-		'    -S, --harden | --no-harden' 'apply OS and SSH hardening or skip it (default)' \
 		"make extend ARGS='-n <name> -H <hours>'" 'show costs and extend an existing session' \
 		'    -H, --additional-hours <hours>' 'add whole hours, up to 30 h remaining' \
 		"make sync ARGS='-n <name>'" 'copy the checkout again, uncommitted changes included' \
 		"make ssh ARGS='-n <name>'" 'open a shell in ~/mahdibm-materials on the instance' \
-		'make status' 'list all sessions and their combined hourly costs' \
+		'make status' 'show costs and check AWS for untracked instances and disks' \
 		"make status ARGS='-n <name>'" 'show one session, its hourly and scheduled costs and time left' \
-		'make down' 'list session names and ask before removing them all' \
-		"make down ARGS='-n <name>'" 'remove one session and verify cleanup' \
-		'make down ARGS=--all-sessions' 'verify and remove all sessions in this checkout without prompting' \
+		'make down' 'review and remove all benchmark sessions' \
+		"make down ARGS='-n <name>'" 'remove one session or abandoned AMI builder and verify cleanup' \
+		'make down ARGS=--all-sessions' 'remove all benchmark sessions without prompting' \
 		'make check' 'lint and test Terraform and Ansible' \
 		'make <target> ARGS="..."' 'put Ansible or Terraform options after -- (ssh uses -- before a remote command)'
 
@@ -83,6 +83,7 @@ $(session_stamp): $(terraform_directory)/.terraform.lock.hcl $(wildcard $(terraf
 
 install:
 	mise install --locked $(ARGS)
+	@$(uv) run --locked python -B config.py --init
 
 aws:
 	@$(call aws,$(ARGS))
@@ -104,7 +105,7 @@ $(session_commands): export BENCH_MAKE_TARGET = $@
 $(session_commands): export BENCH_MAKE_OVERRIDES := $(MAKEOVERRIDES)
 $(session_commands) $(playbook_commands) bootstrap unbootstrap: export BENCH_MAKE := $(MAKE)
 $(session_commands) $(playbook_commands) bootstrap unbootstrap:
-	@$(uv) run --no-project python -B session.py $@ $(ARGS)
+	@$(uv) run --locked python -B session.py $@ $(ARGS)
 
 check: check-terraform check-ansible
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 set -Eeuo pipefail
+shopt -s failglob
 IFS=$'\n\t'
 
 if [[ -t 2 && -z ${NO_COLOR:-} && ${TERM:-dumb} != dumb && $(tput colors 2>/dev/null) -ge 8 ]]; then
@@ -21,7 +22,11 @@ error() {
   return 0
 }
 
-fatal() { error "$@"; exit 1; }
+fatal() {
+  local -r message="${1:?missing error message}"
+  error "$message"
+  exit 1
+}
 
 readonly niceness="${NICENESS:--20}"
 readonly realtime_priority="${REALTIME_PRIORITY:-80}"

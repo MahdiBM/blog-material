@@ -11,26 +11,22 @@
 
     - name: resolve-ssh-ranges | Confirm the public IP lookup
       confirm_on_enter:
-        prompt: >-
-          SSH connections to the instance will only be allowed from your public IPv4 address.
+        prompt: |-
+          To restrict SSH to your public IPv4 address, setup will look it up at
+          {{ 'https://checkip.amazonaws.com' | bench_color('value') }}.
 
-          To your IPv4 address, the setup will ask AWS's {{ 'https://checkip.amazonaws.com' | bench_color('value') }}.
+          In ARGS, use {{ '--ssh-ip self-ip' | bench_color('command') }} to skip this prompt.
+          Use {{ '--ssh-ip <cidr>[,<cidr>]' | bench_color('command') }} to skip the lookup and specify the allowed ranges.
+          Avoid {{ '--ssh-ip 0.0.0.0/0' | bench_color('error') }}. It opens SSH to every IPv4 address.
 
-          You can pass {{ '--ssh-ip self-ip' | bench_color('command') }} in ARGS to {{ '`make up`' | bench_color('command') }} to skip this question or
-          {{ '--ssh-ip <cidr>[,<cidr>]' | bench_color('command') }} to also skip the lookup.
-
-          Opening SSH to everyone is also possible (via {{ '--ssh-ip 0.0.0.0/0' | bench_color('error') }}) but is discouraged.
-
-          {{ 'Press Enter to continue' | bench_color('success') }} contacting AWS's IP lookup API,
-
-          or {{ 'type anything else to reject and stop' | bench_color('warning') }}
+          {{ 'Press Enter to continue' | bench_color('success') }} or {{ 'press any other key to cancel' | bench_color('warning') }}
       register: up_prompt
 
     - name: resolve-ssh-ranges | Stop unless the lookup was confirmed
       ansible.builtin.assert:
         that:
           - up_prompt.confirmed
-        fail_msg: Stopped, nothing was created.
+        fail_msg: IP lookup cancelled. Nothing was created.
         quiet: true
 
 - name: resolve-ssh-ranges | Ask AWS for the public IPv4 address

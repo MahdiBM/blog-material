@@ -1,41 +1,79 @@
 ---
-- name: List the benchmark sessions in this checkout
+- name: Compare the local sessions with the project's EC2 resources
   hosts: localhost
   connection: local
   gather_facts: false
 
   vars:
-    overview_sessions: "{{ bench_known_sessions.values() | list }}"
+    overview_sessions: "{{ overview_inventory.sessions.values() | list }}"
     overview_instances: "{{ overview_sessions | selectattr('instance_id', 'defined') | list }}"
+    overview_ec2: "{{ bench_project_instances.stdout | from_json if bench_project_instances.rc == 0 else none }}"
+    overview_disks: "{{ overview_volumes.stdout | from_json if overview_volumes.rc == 0 else none }}"
     overview_spot_types: >-
       {{ overview_instances | selectattr('market', 'defined') | selectattr('market', 'equalto', 'spot')
          | selectattr('instance_type', 'defined') | map(attribute='instance_type') | unique | list }}
 
   tasks:
-    - name: Read current instance states and prices
-      when: overview_instances | length > 0
+    - name: Check the selected account and region for instances and disks
       vars:
         ansible_callback_diy_runner_on_ok_msg: ""
       block:
         - name: Read the AWS profile
           ansible.builtin.import_tasks: ../tasks/read-aws-profile.yml
 
+        - name: Verify the account and region against the shared resources
+          ansible.builtin.import_tasks: ../tasks/check-bootstrap-account.yml
+
         - name: Verify the sessions' AWS account and region
           ansible.builtin.assert:
             that:
-              - overview_instances | map(attribute='account_id') | unique | list == [bench_account_id]
-              - overview_instances | map(attribute='region') | unique | list == [bench_region]
+              - item.value.account_id | default(bench_account_id) == bench_account_id
+              - item.value.region | default(bench_region) == bench_region
             fail_msg: "The saved sessions use a different AWS account or region. Check the `{{ bench_aws_profile }}` profile."
             quiet: true
+          loop: "{{ bench_known_sessions | dict2items }}"
+          loop_control:
+            label: "{{ item.key }}"
 
         - name: Read the current state of the project's instances
           ansible.builtin.import_tasks: ../tasks/read-project-instances.yml
 
+        - name: Read the project's EBS volumes, including detached disks
+          ansible.builtin.command:
+            argv:
+              - aws
+              - ec2
+              - describe-volumes
+              - --profile
+              - "{{ bench_aws_profile }}"
+              - --region
+              - "{{ bench_region }}"
+              - --filters
+              - "{{ bench_tag_filter }}"
+              - --query
+              - "Volumes[].{id:VolumeId,state:State,size:Size,zone:AvailabilityZone,tags:Tags,instances:Attachments[].InstanceId}"
+              - --output
+              - json
+          register: overview_volumes
+          changed_when: false
+          failed_when: false
+
+        - name: Match recorded instances and root disks to the AWS inventory
+          ansible.builtin.set_fact:
+            overview_inventory: >-
+              {{ bench_known_sessions | bench_session_inventory(overview_ec2, overview_disks, bench_project, bench_account_id,
+                 bench_region, bench_tag_key) }}
+
+    - name: Read current hardware and prices
+      when: overview_instances | length > 0
+      vars:
+        ansible_callback_diy_runner_on_ok_msg: ""
+      block:
         - name: Read the hardware details for the saved instances
           ansible.builtin.import_tasks: ../tasks/read-session-hardware.yml
           vars:
             bench_session_name: "{{ hardware_session.key }}"
-            hardware_sessions: "{{ bench_known_sessions | dict2items | selectattr('value.instance_id', 'defined') | list }}"
+            hardware_sessions: "{{ overview_inventory.sessions | dict2items | selectattr('value.instance_id', 'defined') | list }}"
 
         - name: Read current Spot prices for the saved instance types
           ansible.builtin.import_tasks: ../tasks/read-spot-prices.yml
@@ -46,16 +84,35 @@
     - name: Look up missing disk and public IPv4 prices
       ansible.builtin.import_tasks: ../tasks/read-additional-prices.yml
       vars:
-        pricing_services: "{{ overview_instances | bench_price_services(bench_project_instances.stdout | from_json) }}"
-      when: bench_project_instances.rc | default(1) == 0
+        pricing_services: "{{ overview_instances | bench_price_services(overview_ec2) }}"
+      when: overview_ec2 is not none
 
     - name: Show all sessions and their combined hourly costs
       ansible.builtin.debug:
-        msg: >-
-          {{ bench_known_sessions | bench_session_table(
-             bench_project_instances.stdout | from_json if bench_project_instances.rc | default(1) == 0 else none,
+        msg:
+          - "{{ ('EC2 INVENTORY · ' ~ bench_account_id ~ ' · ' ~ bench_region) | bench_heading }}"
+          - >-
+            {{ overview_inventory.sessions | bench_session_table(
+             overview_ec2,
              bench_spot_prices.stdout if bench_spot_prices.rc | default(1) == 0 else '[]',
              now().timestamp() | int, none | bench_palette,
              hardware=bench_hardware_by_type,
+             inventory_warnings=overview_inventory.warnings,
              regional_prices=bench_regional_prices | default({}),
              cost_heading='COMBINED HOURLY COST' | bench_heading) }}
+
+    - name: Report any EBS volumes AWS is deleting
+      ansible.builtin.debug:
+        msg: "EBS volumes AWS is deleting · {{ overview_inventory.deleting_volumes | join(', ') }}"
+      when: overview_inventory.deleting_volumes | length > 0
+
+    - name: Require a complete EC2 inventory
+      ansible.builtin.assert:
+        that: overview_ec2 is not none and overview_disks is not none
+        quiet: true
+        fail_msg: |-
+          AWS inventory is incomplete in {{ bench_region }}. Billing may continue.
+          {{ bench_project_instances.stderr | trim }}
+          {{ overview_volumes.stderr | trim }}
+      vars:
+        ansible_callback_diy_runner_on_ok_msg: ""

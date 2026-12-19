@@ -16,6 +16,12 @@
       ansible.builtin.include_tasks: ../tasks/read-session.yml
       when: bench_session_outputs is not defined
 
+    - name: Announce checkout sync
+      ansible.builtin.debug:
+        msg: |-
+
+          {{ 'CHECKOUT SYNC' | bench_heading }}
+
     - name: Require a session
       ansible.builtin.assert:
         that:
@@ -23,10 +29,6 @@
           - hostvars[groups['benchmark'] | first].ansible_host == bench_session_outputs.public_ip
         fail_msg: "No benchmark instance in the local inventory. Run `make status` to check the session before syncing."
         quiet: true
-      vars:
-        ansible_callback_diy_playbook_on_task_start_msg: |-
-
-          {{ 'CHECKOUT SYNC' | bench_heading }}
 
     - name: Resolve the snapshot's base commit
       ansible.builtin.command:
@@ -69,6 +71,9 @@
           - --
           - .
           - ":(exclude,glob)infra/[.]session*/**"
+          - ":(exclude,glob)infra/[.]amis/**"
+          - ":(exclude,glob)infra/config[.]local.json"
+          - ":(exclude,glob)infra/config[.]local.json.*.tmp"
           - ":(exclude,glob)infra/terraform/**/terraform.tfstate*"
           - ":(exclude,glob)infra/terraform/**/terraform.tfstate.d/**"
         chdir: "{{ bench_repository_dir }}"
@@ -280,9 +285,12 @@
       diff: false
       when: sync_new_paths | length > 0 or sync_pending_fingerprints | length > 0
 
+    - name: Announce the checkout transfer
+      ansible.builtin.debug:
+        msg: "  {{ 'Syncing' | bench_color('progress') }} the checkout…"
+      when: not ansible_check_mode
+
     - name: Sync the snapshot files
-      vars:
-        ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Syncing' | bench_color('progress') }} the checkout…"
       ansible.posix.synchronize:
         src: "{{ sync_snapshot_directory }}/"
         dest: "{{ sync_directory }}/"

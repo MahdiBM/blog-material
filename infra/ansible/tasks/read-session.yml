@@ -28,7 +28,9 @@
     bench_session_exists: "{{ bench_state_outputs is not skipped }}"
     bench_session_outputs: "{{ recorded | combine(outputs) if bench_state_outputs is not skipped else {} }}"
   vars:
-    recorded: "{{ {'root_volume_size_gib': bench_recorded_volume_size_gib} if bench_recorded_volume_size_gib is defined else {} }}"
+    recorded: >-
+      {{ ({'root_volume_size_gib': bench_recorded_volume_size_gib} if bench_recorded_volume_size_gib is defined else {})
+         | combine({'image': bench_recorded_image} if bench_recorded_image is defined else {}) }}
     outputs: "{{ dict(bench_state_outputs.outputs.keys() | zip(bench_state_outputs.outputs.values() | map(attribute='value'))) }}"
 
 - name: read-session | Verify the Terraform workspace and session name

@@ -11,11 +11,12 @@
       - "{{ bench_region }}"
       - --filters
       - "{{ bench_tag_filter }}"
-      - "Name=tag:{{ bench_project }}-costs,Values=session"
       - --query
       - >-
         Reservations[].Instances[].{id:InstanceId,state:State.Name,type:InstanceType,
-        market:InstanceLifecycle,cores:CpuOptions.CoreCount,threads:CpuOptions.ThreadsPerCore}
+        market:InstanceLifecycle,cores:CpuOptions.CoreCount,threads:CpuOptions.ThreadsPerCore,
+        zone:Placement.AvailabilityZone,tags:Tags,root:RootDeviceName,
+        devices:BlockDeviceMappings[].{name:DeviceName,id:Ebs.VolumeId}}
       - --output
       - json
   register: bench_project_instances

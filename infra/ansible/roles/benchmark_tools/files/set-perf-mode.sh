@@ -22,7 +22,11 @@ error() {
   return 0
 }
 
-fatal() { error "$@"; exit 1; }
+fatal() {
+  local -r message="${1:?missing error message}"
+  error "$message"
+  exit 1
+}
 
 readonly mode="${1:?${red}Missing mode argument.${reset} Expected 'performance' or 'powersave'.}"
 readonly cpufreq_boost_path=/sys/devices/system/cpu/cpufreq/boost

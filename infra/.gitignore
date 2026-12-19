@@ -1,4 +1,7 @@
 .session/
 .sessions/
+.amis/
+/config.local.json
+/config.local.json.*.tmp
 .terraform/
 **/__pycache__/

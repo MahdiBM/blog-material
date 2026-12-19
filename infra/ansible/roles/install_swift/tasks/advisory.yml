@@ -1,0 +1,27 @@
+---
+- name: advisory | Check Swiftly for updates
+  block:
+    - name: advisory | Fetch the latest Swiftly release metadata
+      ansible.builtin.uri:
+        url: https://www.swift.org/api/v1/swiftly.json
+        timeout: 5
+      register: install_swift__advisory
+
+    - name: advisory | Check the Swiftly release metadata
+      ansible.builtin.assert:
+        that:
+          - install_swift__advisory.json.version is match('^[0-9]+[.][0-9]+[.][0-9]+\Z')
+        quiet: true
+
+    - name: advisory | Report a newer Swiftly release
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: Swiftly {{ install_swift__advisory.json.version }} is available.
+          This session will keep using Swiftly {{ bench_swiftly_version }}.
+      when: install_swift__advisory.json.version is version(bench_swiftly_version, '>')
+
+  rescue:
+    - name: advisory | Report that the Swiftly update check failed
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: Could not check for Swiftly updates. Continuing with Swiftly {{ bench_swiftly_version }}.

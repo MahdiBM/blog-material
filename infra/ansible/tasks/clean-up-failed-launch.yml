@@ -32,7 +32,6 @@
       failed_when: up_cleanup is failed or up_cleanup.state != 'absent'
       no_log: true
       vars:
-        ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Checking' | bench_color('progress') }} for resources to clean up…"
         ansible_callback_diy_runner_on_failed_msg: ""
 
     - name: clean-up-failed-launch | Check for remaining resources
@@ -71,7 +70,14 @@
       Could not launch {{ up_launch_target }}.
       {% endif %}
       {{ 'Verified' | bench_color('success') }} that no session resources remain.
-      {% if up_launch_code in ['InsufficientInstanceCapacity', 'SpotMaxPriceTooLow', 'Unsupported'] %}
+      {% if up_launch.stderr | default('') is search('KMS|KmsKey', ignorecase=true) %}
+      Check the EBS encryption key, its region and key permissions.
+      {% if up_market == 'spot' %}
+      The Spot service-linked role needs permission to use a customer-managed key.
+      {% endif %}
+      {% elif bench_builder %}
+      Retry the build with `make bootstrap`.
+      {% elif up_launch_code in ['InsufficientInstanceCapacity', 'SpotMaxPriceTooLow', 'Unsupported'] %}
 
       Your options are:
       {% if up_launch_code == 'InsufficientInstanceCapacity' %}

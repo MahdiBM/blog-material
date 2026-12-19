@@ -26,7 +26,6 @@
       --market is {{ bench_markets | join(' or ') }}, {{ bench_default_market }} by default. This setup caps the Spot price at the On-Demand price.
       --zone is an availability zone such as eu-central-1a
       --ssh-ip is self-ip (default) or comma-separated IPv4/IPv6 CIDRs including at least one IPv4 range
-      --harden applies OS and SSH hardening. --no-harden skips it (default).
       recommended instance types:
       {% for name, cpu in bench_recommended_instance_types.items() %}
         {{ name }} ({{ cpu }})
@@ -34,13 +33,23 @@
       `make list-machines` shows current prices. infra/README.md covers hardware counter support.
 
   tasks:
+    - name: Require a complete setup for new instances
+      ansible.builtin.assert:
+        that:
+          - ansible_run_tags | list == ['all']
+          - ansible_skip_tags | length == 0
+          - ansible_limit | default('', true) | length == 0
+        fail_msg: "New launches require the full preflight and setup. Omit --limit, --tags and --skip-tags."
+        quiet: true
+      when: not up_resume
+      tags: always
+
     - name: Validate the launch parameters
       ansible.builtin.assert:
         that:
           - up_instance_type | length == 0 or up_instance_type is match('^[a-z0-9-]+\.[a-z0-9-]+$')
           - up_hours is match('^[1-9][0-9]{0,2}$')
           - up_market in bench_markets
-          - bench_harden in ['yes', 'no', 'true', 'false']
           - up_zone | length == 0 or up_zone is match('^[a-z]{2}(-[a-z0-9]+)+-[0-9]+[a-z]$')
           - up_self_ip or up_ssh_ip.split(',') | reject('match', up_ipv4_cidr) | reject('match', up_ipv6_cidr) | length == 0
           - up_self_ip or up_ssh_ip.split(',') | select('match', up_ipv4_cidr) | length > 0
@@ -61,15 +70,41 @@
           {{ up_usage }}
         quiet: true
 
-    - name: Read the benchmark configuration for the new session
+    - name: Read the settings for the new session
       ansible.builtin.import_tasks: ../tasks/read-config.yml
-      when: not up_resume
+      vars:
+        read_config_require_email: true
+      when: bench_new_session
+
+    - name: Require a preconfigured AMI to resume setup
+      ansible.builtin.assert:
+        that:
+          - bench_session_outputs.image.mode | default('') == 'ami'
+        fail_msg: >-
+          This session has no recorded benchmark AMI. Run `{{ 'down' | bench_command }}` to clean up,
+          then run `make bootstrap` before starting a new session.
+        quiet: true
+      when: up_resume
 
     - name: Check the AWS login
       ansible.builtin.import_tasks: ../tasks/check-aws-login.yml
 
+    - name: Require the approved account, region and builder settings
+      ansible.builtin.assert:
+        that:
+          - bench_account_id == bench_build.account
+          - bench_region == bench_build.region
+          - bench_build.image.mode == 'builder'
+          - not up_resume and up_market == 'on-demand' and up_hours == '1'
+          - up_instance_type == bench_build.instance_type
+          - bench_session_name == bench_build.workspace
+        quiet: true
+      when: bench_builder
+
     - name: Check the account setup and alerts subscription
       ansible.builtin.import_tasks: ../tasks/ensure-bootstrapped.yml
+      vars:
+        alerts_retry: "{{ 'make bootstrap' if bench_builder else 'up' | bench_command }}"
       when: not up_resume
 
     - name: Check that the session name is available in AWS
@@ -141,6 +176,9 @@
           ansible.builtin.include_tasks: ../tasks/update-ssh-access.yml
           when: up_ssh_ip | length > 0
 
+        - name: Read additional toolchains after restoring SSH access
+          ansible.builtin.import_tasks: ../tasks/read-config.yml
+
         - name: Require a confirmed deadline before resuming setup
           ansible.builtin.assert:
             that:
@@ -201,7 +239,7 @@
             quiet: true
 
         - name: Check the zones that can launch this instance type
-          when: up_market == 'spot' or up_zone | length > 0
+          when: bench_builder or up_market == 'spot' or up_zone | length > 0
           block:
             - name: Read the instance type offerings and default subnets
               ansible.builtin.import_tasks: ../tasks/read-machine-offerings.yml
@@ -386,6 +424,9 @@
             up_hourly_price_usd: >-
               {{ up_prices[0] | regex_replace('0+$', '') | regex_replace('\.$', '') if '.' in up_prices[0] else up_prices[0] }}
 
+        - name: Verify the source image before launch
+          ansible.builtin.import_tasks: ../tasks/select-image.yml
+
         - name: Estimate the cost before launch
           ansible.builtin.import_tasks: ../tasks/estimate-session-cost.yml
           vars:
@@ -403,7 +444,10 @@
             msg:
               - "Session `{{ bench_session_name }}` · {{ up_instance_type | bench_color('value') }} · {{ up_vcpus }} vCPUs · {{ up_architecture }}"
               - "{{ bench_cost_summary }}"
+              - "{{ bench_image_line }}"
               - "SSH allowed from: {{ up_ssh_ip | default('self-ip', true) | bench_ssh_ranges }}"
+          vars:
+            bench_session_image: "{{ up_image }}"
 
         - name: Show the other Spot prices
           ansible.builtin.debug:
@@ -458,6 +502,7 @@
               account_id: "{{ bench_account_id }}"
               region: "{{ bench_region }}"
               instance_type: "{{ up_instance_type }}"
+              image: "{{ up_image }}"
               root_volume_size_gib: "{{ bench_root_volume_size_gib }}"
               hours: "{{ up_hours | int }}"
               hourly_price_usd: "{{ up_hourly_price_usd }}"
@@ -493,6 +538,22 @@
 
     - name: Verify the session's AWS termination schedule
       ansible.builtin.import_tasks: ../tasks/check-termination-schedule.yml
+
+    - name: Read the hardware details for the resumed session
+      ansible.builtin.import_tasks: ../tasks/read-session-hardware.yml
+      when: up_resume
+
+    - name: Read the boot modes supported by the instance
+      ansible.builtin.set_fact:
+        bench_hardware: "{{ bench_hardware_by_type.get(bench_session_outputs.instance_type, {}) }}"
+      when: up_resume
+
+    - name: Verify the AMI and boot mode used at launch
+      ansible.builtin.import_tasks: ../tasks/check-boot.yml
+
+    - name: Check the builder's capture permissions before setup
+      ansible.builtin.import_tasks: ../tasks/check-builder-permissions.yml
+      when: bench_builder
 
     - name: Write the session's known_hosts
       ansible.builtin.copy:
@@ -531,6 +592,7 @@
 
 - name: Sync the checkout
   ansible.builtin.import_playbook: sync.yml
+  when: not bench_builder
 
 - name: Report the benchmark session
   hosts: localhost
@@ -538,11 +600,8 @@
   gather_facts: false
 
   tasks:
-    - name: Read the hardware details for the resumed session
-      ansible.builtin.import_tasks: ../tasks/read-session-hardware.yml
-      when: bench_hardware is not defined
-
     - name: Show how to reach the instance
+      when: not bench_builder
       ansible.builtin.debug:
         msg:
           - "{{ 'SESSION DETAILS' | bench_heading }}"
@@ -550,6 +609,7 @@
             {{ 'Ready:' | bench_color('success') }} `{{ bench_session_name }}` · {{ bench_session_outputs.instance_type | bench_color('value') }}
             ({{ bench_session_outputs.market | title }} Instance) at {{ bench_session_outputs.public_ip | bench_color('value') }}
           - "{{ bench_hardware_line }}"
+          - "{{ bench_image_line }}"
           - "Connect: `{{ 'ssh' | bench_command }}`"
           - "Deadline: {{ bench_deadline_display | bench_color('value') }}, {{ bench_time_left | bench_color('limit') }} left"
           - "{{ bench_cost_summary }}"

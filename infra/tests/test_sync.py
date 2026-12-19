@@ -46,6 +46,10 @@ class SyncTests(unittest.TestCase):
 
         self.git("init", "--quiet")
         for name in (
+            "infra/.amis/operation.json",
+            "infra/.amis/123456789012/us-east-2.json",
+            "infra/config.local.json",
+            "infra/config.local.json.abc123.tmp",
             "infra/.sessions/zen/client_key",
             "infra/terraform/terraform.tfstate.d/zen/terraform.tfstate",
             "infra/terraform/terraform.tfstate.d/zen/sidecar",

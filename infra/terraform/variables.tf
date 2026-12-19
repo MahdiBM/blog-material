@@ -11,6 +11,45 @@ variable "launch_max_retries" {
   default = null
 }
 
+variable "image" {
+  type = object({
+    id              = string
+    source_id       = string
+    mode            = string
+    swift_version   = string
+    swiftly_version = string
+    swiftly_sha256  = optional(string)
+    build_id        = optional(string)
+  })
+  default = null
+
+  validation {
+    condition = var.image == null ? true : alltrue([
+      for id in [var.image.id, var.image.source_id] : can(regex("^ami-([0-9a-f]{8}|[0-9a-f]{17})$", id))
+    ])
+    error_message = "The image ID and source ID must be EC2 AMI IDs."
+  }
+
+  validation {
+    condition = var.image == null ? true : (
+      var.image.mode == "builder" ? try(length(trimspace(var.image.build_id)) > 0, false) : var.image.build_id == null
+    )
+    error_message = "Supply a build ID only for a builder."
+  }
+
+  validation {
+    condition = var.image == null ? true : alltrue([
+      for version in [var.image.swift_version, var.image.swiftly_version] : can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", version))
+    ])
+    error_message = "The Swift and Swiftly pins must be exact versions such as 6.4.4 or 1.2.0."
+  }
+
+  validation {
+    condition     = try(var.image.swiftly_sha256, null) == null || can(regex("^[0-9a-f]{64}$", var.image.swiftly_sha256))
+    error_message = "The Swiftly SHA-256 checksum must contain 64 lowercase hexadecimal characters."
+  }
+}
+
 variable "instance_type" {
   type = string
 
@@ -26,8 +65,8 @@ variable "root_volume_size_gib" {
   nullable = false
 
   validation {
-    condition     = var.root_volume_size_gib == floor(var.root_volume_size_gib) && var.root_volume_size_gib >= 8 && var.root_volume_size_gib <= 65536
-    error_message = "root_volume_size_gib must be a whole number from 8 to 65536."
+    condition     = var.root_volume_size_gib == floor(var.root_volume_size_gib) && var.root_volume_size_gib <= 65536
+    error_message = "root_volume_size_gib must be a whole number no greater than 65536."
   }
 }
 

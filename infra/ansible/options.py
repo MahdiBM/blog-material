@@ -129,15 +129,18 @@ def parse_options(target, arguments):
             "`-n` selects a session. For OpenSSH's `-n`, use `-o StdinNull=yes`."
         )
     elif target in ("bootstrap", "unbootstrap"):
+        usage = "[--ssh-ip RANGES] [-- terraform-options]" if target == "bootstrap" else "-- terraform-options"
+        if target == "bootstrap":
+            parser.description = "Configure shared resources and AMIs. SSH access is only needed when building an image."
         parser.usage = (
-            "%(prog)s [ARGS='-- terraform-options']\n"
+            f"%(prog)s [ARGS='{usage}']\n"
             "Put Terraform options after `--`, e.g. `%(prog)s ARGS='-- -no-color'`."
         )
     elif target in ("up", "extend", "down", "sync", "status", "prepare-for-bootstrap", "check-quota", "list-machine-prices"):
         usage = "ARGS='[options] [-- ansible-playbook-options]'"
         if target == "down":
             usage = "[ARGS='(-n NAME | --all-sessions) [-- ansible-playbook-options]']"
-            parser.description = "Without arguments, list the sessions in this checkout and ask before removing them all."
+            parser.description = "Without arguments, list benchmark sessions and ask before removing them. To remove an abandoned AMI builder, use --name."
         parser.usage = (
             f"%(prog)s {usage}\n"
             "Put project options before `--` and Ansible options after it, e.g. `-- -v`."
@@ -153,7 +156,7 @@ def parse_options(target, arguments):
         if target == "down":
             selectors.add_argument(
                 "--all-sessions", action=StoreOnce, nargs=0, const=True,
-                help="remove all sessions in this checkout without prompting",
+                help="remove all benchmark sessions in this checkout without prompting",
             )
     if target == "up":
         parser.add_argument("-t", "--type", action=StoreOnce, type=instance_type, help="EC2 type for a new session")
@@ -166,17 +169,12 @@ def parse_options(target, arguments):
             help="Spot Instance (default) or On-Demand Instance",
         )
         parser.add_argument("-z", "--zone", action=StoreOnce, type=availability_zone, help="availability zone, e.g. us-east-2b")
+    if target in ("up", "bootstrap"):
         parser.add_argument(
-            "-s", "--ssh-ip", action=StoreOnce, type=ssh_ranges, metavar="RANGES", help="self-ip or comma-separated CIDRs",
+            "-s", "--ssh-ip", action=StoreOnce, type=ssh_ranges, metavar="RANGES",
+            help="allow SSH from self-ip (default) or comma-separated CIDRs including an IPv4 range",
         )
-        parser.add_argument(
-            "-S", "--harden", action=StoreOnce, nargs="?", const="yes", type=str.lower,
-            choices=("yes", "no", "true", "false"), help="apply OS and SSH hardening (case-insensitive, off by default)",
-        )
-        parser.add_argument(
-            "--no-harden", dest="harden", action=StoreOnce, nargs=0, const="no", help="skip hardening",
-        )
-    elif target == "extend":
+    if target == "extend":
         parser.add_argument(
             "-H", "--additional-hours", action=StoreOnce, type=whole_hours, metavar="N",
             help=f"whole hours to add (1–{MAX_HOURS}, up to {MAX_HOURS} hours remaining)",

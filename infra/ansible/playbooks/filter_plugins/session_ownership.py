@@ -1,4 +1,6 @@
 import json
+import re
+from collections import Counter
 
 from ansible.errors import AnsibleFilterError
 
@@ -37,6 +39,11 @@ def bench_bootstrap_target(raw):
     return target
 
 
+def builder_workspace_id(name):
+    match = re.fullmatch(r"ami-(?:builder-)?(?:arm|x86)-([0-9a-f]{12})", name)
+    return match[1] if match else None
+
+
 def bench_scope_checks(resources, project, group, name, account, region):
     checks = []
     known = {"instances": [], "volumes": [], "schedules": [], "groups": [], "tagged": []}
@@ -58,7 +65,14 @@ def bench_scope_checks(resources, project, group, name, account, region):
                 operation, id_filter, query, id_field = EC2_RESOURCES[address]
                 filter_value = resource_id
                 attached_volumes = []
+                builder_tags = {}
                 if address == "aws_instance.bench":
+                    saved_tags = {**(record.get("tags_all") or {}), **(record.get("tags") or {})}
+                    if saved_tags.get(f"{project}-purpose") == "builder":
+                        build_id = saved_tags.get(f"{project}-build-id")
+                        if not build_id or builder_workspace_id(name) != build_id:
+                            raise AnsibleFilterError("The saved builder ID does not match its workspace.")
+                        builder_tags = {f"{project}-purpose": "builder", f"{project}-build-id": build_id}
                     if record.get("arn") not in (None, "", f"arn:aws:ec2:{arn_prefix}:instance/{resource_id}"):
                         raise AnsibleFilterError("The saved instance ARN does not match the account and region.")
                     known["instances"].append(resource_id)
@@ -84,7 +98,7 @@ def bench_scope_checks(resources, project, group, name, account, region):
                     raise AnsibleFilterError("A saved security group rule belongs to a different security group.")
                 if not resource_id or any(character in resource_id for character in ",*?"):
                     raise AnsibleFilterError(f"Terraform has no usable ID for {address}.")
-                checks.append({"id": resource_id, "kind": "ec2", "id_field": id_field, "volumes": attached_volumes, "argv": [
+                checks.append({"id": resource_id, "kind": "ec2", "id_field": id_field, "volumes": attached_volumes, "builder_tags": builder_tags, "argv": [
                     "ec2", operation, "--filters", f"Name={id_filter},Values={filter_value}", "--query", query,
                 ]})
             elif address == "aws_scheduler_schedule_group.session" and name != "default" and resource_id == group and record.get("arn") == group_arn:
@@ -119,6 +133,21 @@ def bench_scope_checks(resources, project, group, name, account, region):
     return {"checks": checks, **known}
 
 
+def resource_tags(raw):
+    return {tag["Key"]: tag["Value"] for tag in raw} if isinstance(raw, list) else raw or {}
+
+
+def session_matches(tags, key, name):
+    return key not in tags if name == "default" else tags.get(key) == name
+
+
+def builder_matches(tags, project, build_id):
+    purpose, attempt = f"{project}-purpose", f"{project}-build-id"
+    if build_id:
+        return tags.get(purpose) == "builder" and tags.get(attempt) == build_id
+    return purpose not in tags and attempt not in tags
+
+
 def bench_live_ownership(results, project_tag, project, session_tag, name):
     mismatches = []
     instances = []
@@ -146,20 +175,93 @@ def bench_live_ownership(results, project_tag, project, session_tag, name):
             continue
         records = response if check["kind"] == "ec2" else [response]
         for record in records:
-            raw_tags = record.get("Tags", [])
-            tags = {tag["Key"]: tag["Value"] for tag in raw_tags} if isinstance(raw_tags, list) else raw_tags
-            session_matches = session_tag not in tags if name == "default" else tags.get(session_tag) == name
+            tags = resource_tags(record.get("Tags"))
+            owned = tags.get(project_tag) == project and session_matches(tags, session_tag, name)
             id_matches = check["kind"] != "ec2" or record.get(check["id_field"]) == check["id"]
             volumes = {
                 device["Ebs"]["VolumeId"] for device in record.get("BlockDeviceMappings", [])
                 if device.get("Ebs", {}).get("DeleteOnTermination")
             }
             volumes_match = not volumes.difference(check.get("volumes", []))
-            if tags.get(project_tag) != project or not session_matches or not id_matches or not volumes_match:
+            if check.get("id_field") == "InstanceId":
+                owned = owned and builder_matches(tags, project, check["builder_tags"].get(f"{project}-build-id"))
+            if not owned or not id_matches or not volumes_match:
                 mismatches.append(check["id"])
             elif check.get("id_field") == "InstanceId" and record["State"]["Name"] != "terminated":
                 instances.append(record["InstanceId"])
     return {"mismatches": mismatches, "instances": instances}
+
+
+def bench_session_inventory(sessions, instances, volumes, project, account, region, project_tag):
+    session_tag = f"{project}-session-costs"
+    records, warnings = {}, []
+    deleting_volumes = []
+    for name, saved in sessions.items():
+        hint = saved.get("instance_hint")
+        records[name] = {**hint, **saved} if hint else dict(saved)
+    counts = Counter(record.get("instance_id") for record in records.values())
+    live = {item["id"]: item for item in instances or []}
+    matched, roots = set(), {}
+    for name, record in records.items():
+        identifier = record.get("instance_id")
+        if not identifier or instances is None:
+            continue
+        machine = live.get(identifier)
+        if machine is None:
+            warnings.append(f"{name} · {identifier} is missing from the list of EC2 instances tagged for this project. Check the ID and tag.")
+            continue
+        tags = resource_tags(machine.get("tags"))
+        image = record.get("image") or {}
+        builder = image.get("mode") == "builder" or bool(record.get("operation"))
+        build_id = image.get("build_id") if builder else None
+        if (counts[identifier] != 1 or record.get("account_id", account) != account or record.get("region", region) != region
+                or tags.get(project_tag) != project or not session_matches(tags, session_tag, name)
+                or (builder and not build_id) or not builder_matches(tags, project, build_id)):
+            record["inventory_conflict"] = True
+            warnings.append(f"{name} · {identifier} does not match the saved session or builder details.")
+            continue
+        matched.add(identifier)
+        if record.get("instance_hint"):
+            record["instance_type"] = machine["type"]
+            record["availability_zone"] = machine["zone"]
+            record["market"] = machine.get("market") or "on-demand"
+        if machine["state"] == "terminated":
+            continue
+        for device in machine.get("devices") or []:
+            if device["name"] == machine.get("root") and device["id"]:
+                if record.get("root_volume_id", device["id"]) == device["id"]:
+                    roots[device["id"]] = (name, identifier)
+                else:
+                    warnings.append(f"{name} · {identifier} uses a different root disk than the one on record ({record['root_volume_id']}).")
+
+    for identifier, machine in sorted(live.items()):
+        if identifier in matched or machine["state"] == "terminated":
+            continue
+        tags = resource_tags(machine.get("tags"))
+        build = tags.get(f"{project}-build-id")
+        label = "Builder" if tags.get(f"{project}-purpose") == "builder" or build else "Instance"
+        name = json.dumps(tags[session_tag]) if session_tag in tags else "missing session tag"
+        attempt = f" · build {json.dumps(build)}" if build else ""
+        warnings.append(f"{label} {identifier} · {machine['state']} · {machine['type']} · {machine['zone']} · {name}{attempt}")
+
+    for volume in sorted(volumes or [], key=lambda item: item["id"]):
+        if volume["state"] == "deleted":
+            continue
+        if volume["state"] == "deleting":
+            deleting_volumes.append(volume["id"])
+            continue
+        tags = resource_tags(volume.get("tags"))
+        root = roots.get(volume["id"])
+        if (root and volume["instances"] == [root[1]] and volume["state"] == "in-use"
+                and tags.get(project_tag) == project and session_matches(tags, session_tag, root[0])):
+            continue
+        name = json.dumps(tags[session_tag]) if session_tag in tags else "missing session tag"
+        attached = ", ".join(volume["instances"] or []) or "detached"
+        warnings.append(f"Disk {volume['id']} · {volume['state']} · {volume['size']} GiB · {volume['zone']} · {attached} · {name}")
+
+    if instances is None or volumes is None:
+        warnings.append("The list of EC2 instances and disks may be incomplete.")
+    return {"sessions": records, "warnings": warnings, "deleting_volumes": deleting_volumes}
 
 
 def bench_unknown_sessions(instances, volumes, schedules, groups, names, project, session_tag):
@@ -167,7 +269,7 @@ def bench_unknown_sessions(instances, volumes, schedules, groups, names, project
     known_tags = {None if name == "default" else name for name in names}
     unknown = [group[0] for group in groups if group[0] not in known_groups]
     for resource in instances + volumes:
-        tags = {tag["Key"]: tag["Value"] for tag in resource[2]}
+        tags = resource_tags(resource[2])
         if tags.get(session_tag) not in known_tags:
             unknown.append(resource[0])
     if schedules and "default" not in names:
@@ -203,6 +305,7 @@ class FilterModule:
             "bench_bootstrap_target": bench_bootstrap_target,
             "bench_scope_checks": bench_scope_checks,
             "bench_live_ownership": bench_live_ownership,
+            "bench_session_inventory": bench_session_inventory,
             "bench_unknown_sessions": bench_unknown_sessions,
             "bench_alerts_policy_matches": bench_alerts_policy_matches,
         }
