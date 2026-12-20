@@ -103,11 +103,14 @@ class SessionOptionsTests(unittest.TestCase):
             if target == "up":
                 args.extend(["-t", "c9gd.medium"])
             flag = "--" + key.replace("_", "-")
-            for hours in ("0.27382", "1.0", "29.999", "30.00"):
+            for hours in ("0.33", "0.3300", "0.50001", "1.0", "29.999", "30.00"):
                 with self.subTest(target=target, hours=hours):
                     parsed, _ = options.parse_options(target, [*args, flag, hours])
                     self.assertEqual(parsed[key], hours)
-            for hours in ("0.0", "-0.1", "1.", "0.1.2", "NaN", "1e-2", "30.00001"):
+            for hours in ("0.0", "0.27382", "0.3", "0.32999"):
+                with self.subTest(target=target, hours=hours):
+                    self.assertIn("at least 20 minutes", self.assert_rejected(target, [*args, flag, hours]))
+            for hours in ("-0.1", "1.", "0.1.2", "NaN", "1e-2", "30.00001"):
                 with self.subTest(target=target, hours=hours):
                     self.assert_rejected(target, [*args, "-H", hours])
 

@@ -4,6 +4,8 @@ set -Eeuo pipefail
 shopt -s failglob
 IFS=$'\n\t'
 
+readonly min_hours=0.33
+readonly min_duration='20 minutes'
 readonly max_hours=30
 
 option_usage() {
@@ -62,12 +64,12 @@ option_help() {
     up)
       printf '  %-31s %s\n' \
         '-t, --type TYPE' 'EC2 type for a new session' \
-        '-H, --hours HOURS' "initial session length (30 min–$max_hours hours, default 1 hour)" \
+        '-H, --hours HOURS' "initial session length ($min_duration to $max_hours hours, default 1 hour)" \
         '-m, --market {spot,on-demand}' 'Spot Instance (default) or On-Demand Instance' \
         '-z, --zone ZONE' 'availability zone, e.g. us-east-2b'
       ;;
     extend)
-      printf '  %-31s %s\n' '-H, --additional-hours HOURS' "hours to add (at least 30 min, up to $max_hours hours remaining)"
+      printf '  %-31s %s\n' '-H, --additional-hours HOURS' "hours to add (at least $min_duration, up to $max_hours hours remaining)"
       ;;
     down)
       printf '  %-31s %s\n' '--all-sessions' 'remove all benchmark sessions in this checkout without prompting'
@@ -186,8 +188,10 @@ parse_options() {
         fi
         ;;
       hours|additional_hours)
-        if [[ ! $value =~ ^(0|[1-9][0-9]{0,2})([.][0-9]+)?$ || $value != *[1-9]* ]]; then
-          option_error "argument $flag: expected a positive number of hours"
+        if [[ ! $value =~ ^(0|[1-9][0-9]{0,2})([.][0-9]+)?$ ]]; then
+          option_error "argument $flag: expected a number of hours"
+        elif [[ $value < $min_hours ]]; then
+          option_error "argument $flag: expected at least $min_duration"
         fi
         ;;
       market)

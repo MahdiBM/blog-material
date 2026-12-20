@@ -9,7 +9,7 @@
     up_resume: "{{ bench_options.type is not defined }}"
     up_instance_type: "{{ bench_options.type | default('') }}"
     up_standard_instance: "{{ up_instance_type is match(bench_standard_instance_pattern) }}"
-    up_minutes: "{{ bench_options.hours | default(bench_default_hours) | bench_minutes(bench_min_minutes) }}"
+    up_minutes: "{{ bench_options.hours | default(bench_default_hours) | bench_minutes(bench_min_hours) }}"
     up_market: "{{ bench_options.market | default(bench_default_market) }}"
     up_zone: "{{ bench_options.zone | default('') }}"
     up_ssh_ip: "{{ bench_options.ssh_ip | default('') }}"
@@ -23,7 +23,7 @@
       Create a new session with `make up ARGS='--name <name> --type <instance-type>'`.
       To resume an existing session, omit --type: `make up ARGS='--name <name>'`.
       --type has the form family.size
-      --hours is a positive number up to {{ bench_max_hours }} (default {{ bench_default_hours }})
+      --hours must be between {{ bench_min_hours | bench_minutes }} minutes and {{ bench_max_hours }} hours (default {{ bench_default_hours }} hour)
       --market is {{ bench_markets | join(' or ') }}, {{ bench_default_market }} by default. This setup caps the Spot price at the On-Demand price.
       --zone is an availability zone such as eu-central-1a
       --ssh-ip is self-ip (default) or comma-separated IPv4/IPv6 CIDRs including at least one IPv4 range

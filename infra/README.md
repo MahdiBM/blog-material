@@ -260,7 +260,7 @@ This removes the alerts, email subscription, budget, shared schedule group, sche
   - `make up` requires that the SNS topic has a confirmed subscription for `bootstrap.alerts_email` in `config.local.json` (i.e. you've confirmed the email AWS sends to you).
 - Each named session has its own instance and schedule group. All sessions share one alerts topic and monthly budget.
 - `make up` prints the instance type and approximate session costs before launching the instance.
-- Instances start with a lifetime of 30 minutes to 30 hours, 1 hour by default.
+- Instances start with a lifetime of 20 minutes to 30 hours, 1 hour by default.
   - `make extend` can add more time, capped at 30 hours remaining.
 - The instance will try to power off and terminate itself at the deadline to stop the bills.
 - EventBridge Scheduler will also try to terminate the instance at the deadline.

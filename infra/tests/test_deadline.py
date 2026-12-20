@@ -10,15 +10,16 @@ from infra.ansible.playbooks.filter_plugins.deadline import (
 class TimeLeftTests(unittest.TestCase):
     def test_decimal_hours_round_up_to_whole_minutes(self):
         for hours, minutes in (
-            ("0", 0), ("0.00001", 30), ("0.27382", 30), ("0.5", 30), ("0.50001", 31),
+            ("0", 0), ("0.27382", 0), ("0.32999", 0), ("0.33", 20), ("0.34", 21), ("0.35", 21),
+            ("0.35001", 22), ("0.5", 30), ("0.50001", 31),
             ("1.1", 66), ("1.10001", 67), ("30", 1800),
         ):
             with self.subTest(hours=hours):
-                self.assertEqual(bench_minutes(hours, 30), minutes)
+                self.assertEqual(bench_minutes(hours, 0.33), minutes)
 
     def test_suggested_extension_never_rounds_to_a_different_minute(self):
-        for minutes in range(30, 1801):
-            self.assertEqual(bench_minutes(bench_hours_argument(minutes), 30), minutes)
+        for minutes in range(20, 1801):
+            self.assertEqual(bench_minutes(bench_hours_argument(minutes), 0.33), minutes)
 
     def test_time_left_includes_seconds_until_the_deadline(self):
         self.assertEqual(bench_display_time_left(3723), "1h 2m 3s")

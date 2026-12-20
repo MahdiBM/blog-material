@@ -87,10 +87,10 @@ variable "minutes" {
   default = null
 
   validation {
-    condition = var.minutes == null ? try(var.hours > 0, false) : (
-      var.hours == null && var.minutes == floor(var.minutes) && var.minutes >= 1
+    condition = var.minutes == null ? try(var.hours >= module.constants.min_hours, false) : (
+      var.hours == null && var.minutes == floor(var.minutes) && var.minutes >= ceil(module.constants.min_hours * 60)
     )
-    error_message = "Supply a positive whole number of minutes or a positive number of hours."
+    error_message = "Supply a lifetime of at least ${ceil(module.constants.min_hours * 60)} minutes, in hours or whole minutes."
   }
 }
 

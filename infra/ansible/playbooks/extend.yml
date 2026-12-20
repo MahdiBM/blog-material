@@ -6,10 +6,11 @@
 
   vars:
     extend_hours: "{{ bench_options.additional_hours | default('') | string }}"
-    extend_minutes: "{{ extend_hours | bench_minutes(bench_min_minutes) }}"
+    extend_min_minutes: "{{ bench_min_hours | bench_minutes }}"
+    extend_minutes: "{{ extend_hours | bench_minutes(bench_min_hours) }}"
     extend_usage: |-
       usage: `make extend ARGS='--name <name> --additional-hours <hours>'`, got --additional-hours='{{ extend_hours }}'
-      Add a positive number of hours. At most {{ bench_max_hours }} h can remain after the extension.
+      Add at least {{ extend_min_minutes }} minutes. At most {{ bench_max_hours }} h can remain after the extension.
 
   tasks:
     - name: Validate the hours
@@ -121,11 +122,11 @@
         fail_msg: |-
           Adding {{ extend_minutes | bench_duration }} would leave {{ extend_time_left_after }}, above the {{ bench_max_hours }} h limit.
           {{ bench_time_left }} left now.
-          {% if extend_max_minutes_now >= bench_min_minutes %}
+          {% if extend_max_minutes_now >= extend_min_minutes %}
           To add the most time allowed now, run `{{ 'extend' | bench_command(additional_hours=extend_max_minutes_now | bench_hours_argument) }}`.
           {% else %}
-          Wait until {{ (bench_max_hours * 60 - bench_min_minutes) | bench_duration }} or less remain,
-          then run `{{ 'extend' | bench_command(additional_hours=bench_min_minutes | bench_hours_argument) }}`.
+          Wait until {{ (bench_max_hours * 60 - extend_min_minutes) | bench_duration }} or less remain,
+          then run `{{ 'extend' | bench_command(additional_hours=bench_min_hours) }}`.
           {% endif %}
         quiet: true
 

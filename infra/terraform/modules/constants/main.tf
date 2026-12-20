@@ -50,7 +50,7 @@ locals {
 
   ssh_user = "ubuntu"
 
-  min_minutes     = 30
+  min_hours       = 0.33
   max_hours       = 30
   warning_minutes = 15
   markets         = ["spot", "on-demand"]

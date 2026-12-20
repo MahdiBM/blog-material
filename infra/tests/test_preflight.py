@@ -782,10 +782,14 @@ class PreflightTests(unittest.TestCase):
         session = {
             "account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2a",
             "instance_id": "i-bench", "instance_type": "c9gd.medium", "public_ip": "192.0.2.1",
-            "minutes": 30, "market": "on-demand", "hourly_price_usd": "0.0534", "image": {"mode": "ami"},
+            "minutes": 20, "market": "on-demand", "hourly_price_usd": "0.0534", "image": {"mode": "ami"},
             "deadline_unix": 1893459600, "deadline_calendar": "2030-01-01 01:00:00 UTC",
         }
-        for hours, message in (("0.27382", "Cannot resume without"), ("0.50001", "30 min, deadline")):
+        for hours, message in (
+            ("0.32999", "--hours must be between 20 minutes and 30 hours"),
+            ("0.33", "Cannot resume without"),
+            ("0.34", "20 min, deadline"),
+        ):
             with self.subTest(hours=hours):
                 output = self.run_playbook(
                     "playbooks/up.yml", session="ci", succeeds=False, bench_options={"hours": hours},

@@ -141,19 +141,23 @@ class ExtendTests(unittest.TestCase):
         self.assertNotIn("unavailable", output)
         self.assertIn("Could not reach the instance", output)
 
-    def test_decimal_extension_rounds_once_even_when_retrying_a_legacy_session(self):
-        for aws, message in (({"hours": 2}, "Extending by 30 min"), ({"minutes": 150}, "Finishing the extension")):
+    def test_extension_rejects_less_than_the_minimum(self):
+        output = self.run_extend(saved={"hours": 2}, aws={"hours": 2}, additional_hours="0.32999", succeed=False)
+        self.assertIn("at least 20 minutes", output)
+
+    def test_minimum_extension_can_resume_on_a_legacy_session(self):
+        for aws, message in (({"hours": 2}, "Extending by 20 min"), ({"minutes": 140}, "Finishing the extension")):
             with self.subTest(aws=aws):
-                output = self.run_extend(saved={"hours": 2}, aws=aws, additional_hours="0.27382", succeed=False)
+                output = self.run_extend(saved={"hours": 2}, aws=aws, additional_hours="0.33", succeed=False)
                 self.assertIn(message, output)
-                self.assertIn("TOTAL SESSION COST · 2 h 30 min", output)
-                self.assertIn("Added 30 min", output)
+                self.assertIn("TOTAL SESSION COST · 2 h 20 min", output)
+                self.assertIn("Added 20 min", output)
                 self.assertIn("Could not reach the instance", output)
 
-    def test_extension_near_the_cap_suggests_waiting_for_a_half_hour(self):
+    def test_extension_near_the_cap_suggests_waiting_for_the_minimum(self):
         output = self.run_extend(
-            saved={"minutes": 1785}, aws={"minutes": 1785}, additional_hours="0.1", succeed=False,
+            saved={"minutes": 1785}, aws={"minutes": 1785}, additional_hours="0.33", succeed=False,
         )
-        self.assertIn("--additional-hours 0.5", output)
-        self.assertIn("Wait until 29 h 30 min", output)
-        self.assertIn("Adding 30 min", output)
+        self.assertIn("--additional-hours 0.33", output)
+        self.assertIn("Wait until 29 h 40 min", output)
+        self.assertIn("Adding 20 min", output)

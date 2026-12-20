@@ -1,5 +1,5 @@
 locals {
-  session_minutes = max(module.constants.min_minutes, var.minutes != null ? var.minutes : ceil(coalesce(var.hours, 0) * 60))
+  session_minutes = var.minutes != null ? var.minutes : ceil(coalesce(var.hours, 0) * 60)
   whole_hours     = local.session_minutes % 60 == 0
 }
 

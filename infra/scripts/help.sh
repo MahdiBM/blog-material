@@ -4,6 +4,7 @@ set -Eeuo pipefail
 shopt -s failglob
 IFS=$'\n\t'
 
+source "$(dirname -- "${BASH_SOURCE[0]}")/lib/options.sh"
 source "$(dirname -- "${BASH_SOURCE[0]}")/lib/terminal.sh"
 
 readonly aws_profile="${1?missing AWS profile}"
@@ -22,12 +23,12 @@ set -- \
   "make up ARGS='-n <name>'" 'resume setup of an existing session' \
   '    -n, --name <name>' 'choose a session name, also used as the instance hostname' \
   '    -t, --type <type>' 'launch a new instance, omit to resume' \
-  '    -H, --hours <hours>' 'set the session length (30 min–30 h, default 1 h)' \
+  '    -H, --hours <hours>' "set the session length ($min_duration to $max_hours hours, default 1 hour)" \
   '    -m, --market <name>' 'choose spot (default) or on-demand' \
   '    -z, --zone <zone>' 'choose an availability zone' \
   '    -s, --ssh-ip <ranges>' 'allow SSH from self-ip or comma-separated CIDRs' \
   "make extend ARGS='-n <name> -H <hours>'" 'show costs and extend an existing session' \
-  '    -H, --additional-hours <hours>' 'add at least 30 min, up to 30 h remaining' \
+  '    -H, --additional-hours <hours>' "add at least $min_duration, up to $max_hours hours remaining" \
   "make sync ARGS='-n <name>'" 'copy the checkout again, uncommitted changes included' \
   "make ssh ARGS='-n <name>'" 'open a shell in ~/mahdibm-materials on the instance' \
   'make status' 'show costs and check AWS for untracked instances and disks' \

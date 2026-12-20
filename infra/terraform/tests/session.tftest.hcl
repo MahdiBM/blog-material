@@ -155,27 +155,39 @@ run "spot" {
     error_message = "Every alert must identify the session, include its name in commands and ask the operator to verify the instance ID."
   }
 }
-run "short_session" {
+run "minimum_session" {
   command = plan
   variables {
     market  = "spot"
-    minutes = 17
+    minutes = 20
   }
   override_resource {
     target          = time_offset.deadline
     override_during = plan
     values = {
-      rfc3339 = "2030-01-01T00:30:00Z"
-      unix    = 1893457800
+      rfc3339 = "2030-01-01T00:20:00Z"
+      unix    = 1893457200
     }
   }
   assert {
     condition = (
-      time_offset.deadline.offset_minutes == 30 && time_offset.deadline.offset_hours == null &&
-      output.minutes == 30 && aws_scheduler_schedule.terminate.schedule_expression == "at(2030-01-01T00:30:00)" &&
-      aws_scheduler_schedule.warning.schedule_expression == "at(2030-01-01T00:15:00)"
+      time_offset.deadline.offset_minutes == 20 && time_offset.deadline.offset_hours == null &&
+      output.minutes == 20 && aws_scheduler_schedule.terminate.schedule_expression == "at(2030-01-01T00:20:00)" &&
+      aws_scheduler_schedule.warning.schedule_expression == "at(2030-01-01T00:05:00)"
     )
-    error_message = "A short session must last 30 minutes and warn after 15."
+    error_message = "A 20-minute session must warn after 5 minutes."
+  }
+}
+run "minimum_hours" {
+  command = plan
+  variables {
+    market  = "spot"
+    minutes = null
+    hours   = 0.33
+  }
+  assert {
+    condition     = time_offset.deadline.offset_minutes == 20 && output.minutes == 20
+    error_message = "The minimum session length in hours must give 20 minutes."
   }
 }
 run "partial_hour" {
@@ -193,7 +205,16 @@ run "invalid_minutes" {
   command = plan
   variables {
     market  = "spot"
-    minutes = 0
+    minutes = 19
+  }
+  expect_failures = [var.minutes]
+}
+run "invalid_hours" {
+  command = plan
+  variables {
+    market  = "spot"
+    minutes = null
+    hours   = 0.32999
   }
   expect_failures = [var.minutes]
 }

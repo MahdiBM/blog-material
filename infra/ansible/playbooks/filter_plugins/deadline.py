@@ -5,12 +5,12 @@ from decimal import ROUND_DOWN, Decimal
 from math import ceil
 
 
-def bench_minutes(hours, minimum=0):
+def bench_minutes(hours, minimum_hours=0):
     hours = str(hours)
     if not re.fullmatch(r"(?:0|[1-9][0-9]{0,2})(?:\.[0-9]+)?", hours):
         return 0
-    minutes = ceil(Decimal(hours) * 60)
-    return max(minimum, minutes) if minutes else 0
+    hours = Decimal(hours)
+    return ceil(hours * 60) if hours >= Decimal(str(minimum_hours)) else 0
 
 
 def bench_hours_argument(minutes):
