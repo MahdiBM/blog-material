@@ -1,5 +1,29 @@
 import json
+import re
 from datetime import UTC, datetime
+from decimal import ROUND_DOWN, Decimal
+from math import ceil
+
+
+def bench_minutes(hours, minimum=0):
+    hours = str(hours)
+    if not re.fullmatch(r"(?:0|[1-9][0-9]{0,2})(?:\.[0-9]+)?", hours):
+        return 0
+    minutes = ceil(Decimal(hours) * 60)
+    return max(minimum, minutes) if minutes else 0
+
+
+def bench_hours_argument(minutes):
+    hours = (Decimal(minutes) / 60).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+    return format(hours.normalize(), "f")
+
+
+def bench_session_in_minutes(session):
+    if "hours" not in session:
+        return session
+    session = dict(session)
+    session["minutes"] = bench_minutes(session.pop("hours"))
+    return session
 
 
 def bench_display_time(unix):
@@ -16,7 +40,7 @@ def bench_display_time_left(seconds):
     return f"{hours}h {minutes}m {seconds}s"
 
 
-def bench_schedule_error(raw, session, project, pending_hours=0):
+def bench_schedule_error(raw, session, project, pending_minutes=0):
     try:
         schedule = json.loads(raw)
         target = schedule["Target"]
@@ -38,8 +62,8 @@ def bench_schedule_error(raw, session, project, pending_hours=0):
 
     deadline = datetime.fromtimestamp(int(session["deadline_unix"]), UTC)
     expected = {f"at({deadline:%Y-%m-%dT%H:%M:%S})"}
-    if pending_hours:
-        previous = datetime.fromtimestamp(int(session["deadline_unix"]) - int(pending_hours) * 3600, UTC)
+    if pending_minutes:
+        previous = datetime.fromtimestamp(int(session["deadline_unix"]) - int(pending_minutes) * 60, UTC)
         expected.add(f"at({previous:%Y-%m-%dT%H:%M:%S})")
 
     when = schedule.get("ScheduleExpression")
@@ -79,6 +103,9 @@ def bench_extension_allowed(changes, name):
 class FilterModule:
     def filters(self):
         return {
+            "bench_minutes": bench_minutes,
+            "bench_hours_argument": bench_hours_argument,
+            "bench_session_in_minutes": bench_session_in_minutes,
             "bench_display_time": bench_display_time,
             "bench_display_time_left": bench_display_time_left,
             "bench_extension_allowed": bench_extension_allowed,

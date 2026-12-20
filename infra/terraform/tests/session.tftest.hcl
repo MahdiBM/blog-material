@@ -38,7 +38,7 @@ variables {
   account_id            = "123456789012"
   region                = "us-east-2"
   instance_type         = "c9gd.medium"
-  hours                 = 1
+  minutes               = 60
   availability_zone     = "us-east-2b"
   hourly_price_usd      = "1"
   alert_cost_summary    = "Estimated $0.1000, maximum $1.0000"
@@ -111,6 +111,7 @@ run "spot" {
     condition = (
       output.session_name == terraform.workspace &&
       module.constants.tags.session.Project == "mahdibm-materials" &&
+      local.session_tags.source == "https://github.com/MahdiBM/blog-material" && output.source == local.session_tags.source &&
       module.constants.tags.session["mahdibm-materials-costs"] == "session" &&
       aws_scheduler_schedule.terminate.group_name == aws_scheduler_schedule.warning.group_name &&
       aws_scheduler_schedule.terminate.group_name == aws_cloudwatch_metric_alarm.schedule_errors.dimensions.ScheduleGroup
@@ -153,6 +154,48 @@ run "spot" {
     )
     error_message = "Every alert must identify the session, include its name in commands and ask the operator to verify the instance ID."
   }
+}
+run "short_session" {
+  command = plan
+  variables {
+    market  = "spot"
+    minutes = 17
+  }
+  override_resource {
+    target          = time_offset.deadline
+    override_during = plan
+    values = {
+      rfc3339 = "2030-01-01T00:30:00Z"
+      unix    = 1893457800
+    }
+  }
+  assert {
+    condition = (
+      time_offset.deadline.offset_minutes == 30 && time_offset.deadline.offset_hours == null &&
+      output.minutes == 30 && aws_scheduler_schedule.terminate.schedule_expression == "at(2030-01-01T00:30:00)" &&
+      aws_scheduler_schedule.warning.schedule_expression == "at(2030-01-01T00:15:00)"
+    )
+    error_message = "A short session must last 30 minutes and warn after 15."
+  }
+}
+run "partial_hour" {
+  command = plan
+  variables {
+    market  = "on-demand"
+    minutes = 31
+  }
+  assert {
+    condition     = time_offset.deadline.offset_minutes == 31 && output.minutes == 31
+    error_message = "A session above the minimum must retain its requested minutes."
+  }
+}
+run "invalid_minutes" {
+  command = plan
+  variables {
+    market  = "spot"
+    minutes = 0
+  }
+  expect_failures = [var.minutes]
 }
 run "on_demand" {
   command = plan
@@ -355,6 +398,17 @@ run "launch_legacy_disk" {
   variables {
     market               = "on-demand"
     root_volume_size_gib = 30
+    tag_source           = false
+    minutes              = null
+    hours                = 1
+  }
+  assert {
+    condition     = !contains(keys(local.session_tags), "source") && output.source == null
+    error_message = "Existing sessions without a source tag must keep their original tags."
+  }
+  assert {
+    condition     = output.minutes == 60 && time_offset.deadline.offset_hours == 1 && time_offset.deadline.offset_minutes == null
+    error_message = "Saved whole-hour sessions must keep their existing deadline offset."
   }
   assert {
     condition     = output.root_volume_size_gib == 30 && output.additional_prices == null
@@ -365,9 +419,10 @@ run "extend_legacy_disk" {
   command   = plan
   state_key = "legacy_disk"
   variables {
-    market    = "on-demand"
-    hours     = 2
-    ssh_cidrs = ["192.0.2.2/32"]
+    market     = "on-demand"
+    minutes    = 120
+    tag_source = false
+    ssh_cidrs  = ["192.0.2.2/32"]
   }
   assert {
     condition     = aws_instance.bench.root_block_device[0].volume_size == 30 && output.root_volume_size_gib == 30

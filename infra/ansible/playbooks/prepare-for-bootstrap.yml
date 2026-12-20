@@ -84,10 +84,13 @@
               {% endif %}
           when: prepare_missing_tags | length > 0
           vars:
+            prepare_source_tag:
+              Key: source
+              Value: https://github.com/MahdiBM/blog-material
+            prepare_topic_tags: "{{ bench_bootstrap_topic_tags + [bench_bootstrap_session_tag, prepare_source_tag] }}"
             prepare_create_topic: >-
               make aws ARGS='sns create-topic --name {{ bench_alerts_topic_name }} --tags
-              {% for tag in (bench_bootstrap_topic_tags + [bench_bootstrap_session_tag]) %}Key={{ tag.Key }},Value={{ tag.Value }} {% endfor %}--region
-              {{ bench_region }}'
+              {% for tag in prepare_topic_tags %}Key={{ tag.Key }},Value={{ tag.Value }} {% endfor %}--region {{ bench_region }}'
             prepare_tag_topic: >-
               make aws ARGS='sns tag-resource --resource-arn {{ bench_bootstrap_topic_arn }}
               --tags Key={{ bench_bootstrap_session_tag.Key }},Value={{ bench_bootstrap_session_tag.Value }} --region {{ bench_region }}'

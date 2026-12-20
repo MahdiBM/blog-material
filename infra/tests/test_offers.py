@@ -34,11 +34,11 @@ class SessionCostTests(unittest.TestCase):
 
     def test_cross_month_extension_prices_only_the_added_time_at_the_new_rate(self):
         session = {
-            "market": "on-demand", "hours": 3, "hourly_price_usd": "0.0534", "root_volume_size_gib": 32,
+            "market": "on-demand", "minutes": 180, "hourly_price_usd": "0.0534", "root_volume_size_gib": 32,
             "deadline_unix": int(datetime(2027, 2, 1, 1, tzinfo=UTC).timestamp()),
             "additional_prices": {"gp3_monthly_usd_per_gib": "0.08", "ipv4_hourly_usd": "0.005"},
         }
-        costs = machines.bench_session_costs(session, "", {}, 1)
+        costs = machines.bench_session_costs(session, "", {}, 60)
         self.assertIn("Estimated $0.1859 (instance $0.1602, disk + public IPv4 $0.0257)", costs["alert"])
         self.assertIn("Maximum $0.1859 (instance $0.1602, disk + public IPv4 $0.0257)", costs["alert"])
         self.assertIn("Added 1 h     Estimated $0.0622 · Maximum $0.0623", costs["table"])
@@ -46,15 +46,28 @@ class SessionCostTests(unittest.TestCase):
 
     def test_disk_proration_splits_partial_hours_at_midnight_utc(self):
         session = {"root_volume_size_gib": 20, "additional_prices": {"gp3_monthly_usd_per_gib": "0.08"}}
-        start = datetime(2028, 2, 29, 23, 30, tzinfo=UTC)
-        expected = Decimal("0.80") / (29 * 24) + Decimal("0.80") / (31 * 24)
-        self.assertEqual(machines.additional_prices(session, start, 1), (expected, None))
+        start = datetime(2028, 2, 29, 23, 55, tzinfo=UTC)
+        expected = Decimal("1.60") * 5 / (29 * 1440) + Decimal("1.60") * 12 / (31 * 1440)
+        self.assertEqual(machines.additional_prices(session, start, 17), (expected, None))
+
+    def test_session_prorates_instance_ipv4_and_legacy_disk_to_the_minute(self):
+        session = {
+            "market": "on-demand", "minutes": 19, "hourly_price_usd": "0.018",
+            "additional_prices": {"disk_hourly_usd": "0.013", "ipv4_hourly_usd": "0.005"},
+        }
+        costs = machines.bench_session_costs(session, "", {}, 17)
+        self.assertIn("Estimated $0.0114 (instance $0.0057, disk + public IPv4 $0.0057)", costs["alert"])
+        self.assertIn("Maximum $0.0114 (instance $0.0057, disk + public IPv4 $0.0057)", costs["alert"])
+        self.assertIn("Added 17 min     Estimated $0.0102 · Maximum $0.0102", costs["table"])
+
+    def test_duration_formats_hours_and_remaining_minutes(self):
+        self.assertEqual(machines.bench_duration(77), "1 h 17 min")
 
     @patch.object(machines, "datetime", wraps=datetime)
     def test_current_cost_uses_this_month_and_only_billable_resources(self, clock):
         clock.now.return_value = datetime(2027, 2, 1, 0, 30, tzinfo=UTC)
         session = {
-            "state": "running", "market": "on-demand", "hours": 3, "hourly_price_usd": "0.0534",
+            "state": "running", "market": "on-demand", "minutes": 180, "hourly_price_usd": "0.0534",
             "deadline_unix": int(datetime(2027, 2, 1, 1, tzinfo=UTC).timestamp()), "root_volume_size_gib": 32,
             "additional_prices": {"gp3_monthly_usd_per_gib": "0.08", "ipv4_hourly_usd": "0.005"},
         }
@@ -93,10 +106,10 @@ class SessionCostTests(unittest.TestCase):
 
     def test_missing_spot_price_preserves_the_maximum_and_plain_alert(self):
         session = {
-            "market": "spot", "hours": 3, "availability_zone": "us-east-2b", "hourly_price_usd": "0.0534",
+            "market": "spot", "minutes": 180, "availability_zone": "us-east-2b", "hourly_price_usd": "0.0534",
             "additional_prices": {"disk_hourly_usd": "0.002150537634408602150537634409", "ipv4_hourly_usd": "0.005"},
         }
-        costs = machines.bench_session_costs(session, "None", {"price": "32", "limit": "33", "additional": "36"}, 1)
+        costs = machines.bench_session_costs(session, "None", {"price": "32", "limit": "33", "additional": "36"}, 60)
         self.assertIn("\033[1;36m", costs["table"])
         self.assertIn("unavailable", costs["table"])
         self.assertNotIn("\033", costs["alert"])

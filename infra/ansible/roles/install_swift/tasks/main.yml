@@ -39,7 +39,7 @@
   become: true
   become_user: "{{ install_swift__user }}"
 
-- name: Check the Swift compiler from the AMI before setup
+- name: Check the Swiftly version from the AMI before setup
   ansible.builtin.import_tasks: verify-prepared.yml
   when: not bench_builder
 

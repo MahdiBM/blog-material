@@ -62,12 +62,12 @@ option_help() {
     up)
       printf '  %-31s %s\n' \
         '-t, --type TYPE' 'EC2 type for a new session' \
-        '-H, --hours HOURS' "initial session length (1–$max_hours hours, default 1)" \
+        '-H, --hours HOURS' "initial session length (30 min–$max_hours hours, default 1 hour)" \
         '-m, --market {spot,on-demand}' 'Spot Instance (default) or On-Demand Instance' \
         '-z, --zone ZONE' 'availability zone, e.g. us-east-2b'
       ;;
     extend)
-      printf '  %-31s %s\n' '-H, --additional-hours N' "whole hours to add (1–$max_hours, up to $max_hours hours remaining)"
+      printf '  %-31s %s\n' '-H, --additional-hours HOURS' "hours to add (at least 30 min, up to $max_hours hours remaining)"
       ;;
     down)
       printf '  %-31s %s\n' '--all-sessions' 'remove all benchmark sessions in this checkout without prompting'
@@ -186,8 +186,8 @@ parse_options() {
         fi
         ;;
       hours|additional_hours)
-        if [[ ! $value =~ ^[1-9][0-9]{0,2}$ ]]; then
-          option_error "argument $flag: expected a positive whole number of hours"
+        if [[ ! $value =~ ^(0|[1-9][0-9]{0,2})([.][0-9]+)?$ || $value != *[1-9]* ]]; then
+          option_error "argument $flag: expected a positive number of hours"
         fi
         ;;
       market)
@@ -220,12 +220,14 @@ parse_options() {
       fi
       ;;
   esac
-  local -r additional_hours=${options[additional_hours]:-0}
-  if [[ $target == extend ]] && (( additional_hours < 1 || additional_hours > max_hours )); then
-    option_error "pass --additional-hours from 1 to $max_hours"
+  if [[ $target == extend && ! -v options[additional_hours] ]]; then
+    option_error 'pass --additional-hours HOURS'
   fi
-  if [[ $target == up && -v options[type] ]] && (( ${options[hours]:-0} > max_hours )); then
-    option_error "--hours must be from 1 to $max_hours for a new session"
+  if [[ $target == extend || ( $target == up && -v options[type] ) ]]; then
+    local -r hours=${options[hours]:-${options[additional_hours]:-0}}
+    if (( ${hours%%.*} > max_hours )) || [[ $hours == "$max_hours".*[1-9]* ]]; then
+      option_error "at most $max_hours hours can be requested"
+    fi
   fi
 
   local -a fields=()

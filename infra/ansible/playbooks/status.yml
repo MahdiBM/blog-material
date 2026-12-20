@@ -45,7 +45,7 @@
     - name: Warn about an unfinished extension
       ansible.builtin.debug:
         msg: "WARNING: {{ bench_pending_extension }}"
-      when: bench_instance_state == 'running' and bench_pending_hours > 0
+      when: bench_instance_state == 'running' and bench_pending_minutes > 0
 
     - name: Fetch the instance's current Spot price
       ansible.builtin.import_tasks: ../tasks/read-session-spot-price.yml
@@ -74,7 +74,7 @@
           - "SSH allowed from: {{ bench_session_outputs.ssh_ip | default('unknown') | bench_ssh_ranges }}"
           - "Public IP: {{ bench_session_outputs.public_ip | bench_color('value') }}"
           - >-
-            {{ 'Saved deadline' if bench_schedule_error | default('') else 'AWS deadline' if bench_pending_hours > 0 else 'Deadline' }}:
+            {{ 'Saved deadline' if bench_schedule_error | default('') else 'AWS deadline' if bench_pending_minutes > 0 else 'Deadline' }}:
             {{ bench_deadline_display | bench_color('value') }}
           - |-
             {% if bench_instance_state == 'pending' and bench_seconds_left | int > 0 %}

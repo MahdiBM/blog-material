@@ -93,9 +93,23 @@ class SessionOptionsTests(unittest.TestCase):
         self.assertEqual(options.parse_options("extend", ["-n", "bench", "-H", "30"]), (
             {"session_name": "bench", "additional_hours": "30"}, [],
         ))
-        for arguments in ([], ["-H", "0"], ["-H", "2", "--additional-hours", "2"], ["-H", "31"], ["-H", "1.0"]):
+        for arguments in ([], ["-H", "0"], ["-H", "2", "--additional-hours", "2"], ["-H", "31"]):
             with self.subTest(arguments=arguments):
                 self.assert_rejected("extend", ["-n", "bench", *arguments])
+
+    def test_decimal_session_hours(self):
+        for target, key in (("up", "hours"), ("extend", "additional_hours")):
+            args = ["-n", "bench"]
+            if target == "up":
+                args.extend(["-t", "c9gd.medium"])
+            flag = "--" + key.replace("_", "-")
+            for hours in ("0.27382", "1.0", "29.999", "30.00"):
+                with self.subTest(target=target, hours=hours):
+                    parsed, _ = options.parse_options(target, [*args, flag, hours])
+                    self.assertEqual(parsed[key], hours)
+            for hours in ("0.0", "-0.1", "1.", "0.1.2", "NaN", "1e-2", "30.00001"):
+                with self.subTest(target=target, hours=hours):
+                    self.assert_rejected(target, [*args, "-H", hours])
 
     def test_session_selectors(self):
         for target in ("up", "extend", "sync", "ssh"):

@@ -3,6 +3,9 @@
   cloud.terraform.terraform:
     project_path: "{{ bench_terraform_dir }}"
     state: present
+    complex_vars: true
+    variables:
+      tag_source: "{{ bench_session_outputs.source is defined }}"
     variables_files:
       - "{{ plan_tfvars_file }}"
     targets: "{{ plan_targets | default(omit) }}"

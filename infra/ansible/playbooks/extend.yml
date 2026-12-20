@@ -6,15 +6,16 @@
 
   vars:
     extend_hours: "{{ bench_options.additional_hours | default('') | string }}"
+    extend_minutes: "{{ extend_hours | bench_minutes(bench_min_minutes) }}"
     extend_usage: |-
       usage: `make extend ARGS='--name <name> --additional-hours <hours>'`, got --additional-hours='{{ extend_hours }}'
-      Add a positive whole number of hours. At most {{ bench_max_hours }} h can remain after the extension.
+      Add a positive number of hours. At most {{ bench_max_hours }} h can remain after the extension.
 
   tasks:
     - name: Validate the hours
       ansible.builtin.assert:
         that:
-          - extend_hours is match('^[1-9][0-9]{0,2}$')
+          - 0 < extend_minutes <= bench_max_hours * 60
         fail_msg: "{{ extend_usage }}"
         quiet: true
 
@@ -56,14 +57,14 @@
     - name: Require the saved session lifetime
       ansible.builtin.assert:
         that:
-          - bench_saved_vars.hours is defined
+          - bench_saved_vars.minutes is defined
         fail_msg: "Missing session variables in '{{ bench_tfvars_file }}'. Run `{{ 'down' | bench_command }}`."
         quiet: true
 
-    - name: Finish an interrupted extension before adding more hours
+    - name: Finish an interrupted extension before adding more time
       ansible.builtin.assert:
         that:
-          - bench_pending_hours == 0 or bench_pending_hours == extend_hours | int
+          - bench_pending_minutes == 0 or bench_pending_minutes == extend_minutes
         fail_msg: "{{ bench_pending_extension }}"
         quiet: true
 
@@ -77,22 +78,21 @@
     - name: Check whether the extension was already recorded
       ansible.builtin.set_fact:
         extend_finalizing: >-
-          {{ extend_marker.stat.exists and bench_pending_hours == 0
-             and (extend_pending_vars.hours | int) == (bench_saved_vars.hours | int) }}
+          {{ extend_marker.stat.exists and bench_pending_minutes == 0
+             and extend_pending_vars.minutes == bench_saved_vars.minutes }}
       no_log: true
       vars:
-        extend_pending_vars: "{{ lookup('ansible.builtin.file', bench_extend_tfvars_file) | from_json }}"
+        extend_pending_vars: "{{ lookup('ansible.builtin.file', bench_extend_tfvars_file) | from_json | bench_session_in_minutes }}"
         ansible_callback_diy_runner_on_ok_msg: ""
 
     - name: Compute the new lifetime
       ansible.builtin.set_fact:
-        extend_total_hours: "{{ (bench_saved_vars.hours | int) + (0 if extend_finalizing else extend_hours | int) }}"
+        extend_total_minutes: "{{ bench_saved_vars.minutes + (0 if extend_finalizing else extend_minutes) }}"
 
     - name: Compute the new deadline
       ansible.builtin.set_fact:
         extend_new_deadline_unix: >-
-          {{ (bench_session_outputs.deadline_unix | int) - (bench_session_outputs.hours | int) * 3600
-             + (extend_total_hours | int) * 3600 }}
+          {{ (bench_session_outputs.deadline_unix | int) + (extend_total_minutes - bench_session_outputs.minutes) * 60 }}
 
     - name: Format the new deadline
       ansible.builtin.set_fact:
@@ -101,7 +101,7 @@
     - name: Compute the time left after extending
       ansible.builtin.set_fact:
         extend_seconds_left_after: "{{ (extend_new_deadline_unix | int) - (now().timestamp() | int) }}"
-        extend_max_hours_now: "{{ [((bench_max_hours * 3600) - (bench_seconds_left | int)) // 3600, 0] | max }}"
+        extend_max_minutes_now: "{{ [((bench_max_hours * 3600) - (bench_seconds_left | int)) // 60, 0] | max }}"
 
     - name: Format the time left after extending
       ansible.builtin.set_fact:
@@ -119,18 +119,20 @@
         that:
           - extend_seconds_left_after | int <= bench_max_hours * 3600
         fail_msg: |-
-          Adding {{ extend_hours }} h would leave {{ extend_time_left_after }}, above the {{ bench_max_hours }} h limit. {{ bench_time_left }} left now.
-          {% if extend_max_hours_now | int > 0 %}
-          To add the most time allowed now, run `{{ 'extend' | bench_command(additional_hours=extend_max_hours_now) }}`.
+          Adding {{ extend_minutes | bench_duration }} would leave {{ extend_time_left_after }}, above the {{ bench_max_hours }} h limit.
+          {{ bench_time_left }} left now.
+          {% if extend_max_minutes_now >= bench_min_minutes %}
+          To add the most time allowed now, run `{{ 'extend' | bench_command(additional_hours=extend_max_minutes_now | bench_hours_argument) }}`.
           {% else %}
-          Once {{ bench_max_hours - 1 }} h or less remain, you can add an hour with `{{ 'extend' | bench_command(additional_hours=1) }}`.
+          Wait until {{ (bench_max_hours * 60 - bench_min_minutes) | bench_duration }} or less remain,
+          then run `{{ 'extend' | bench_command(additional_hours=bench_min_minutes | bench_hours_argument) }}`.
           {% endif %}
         quiet: true
 
     - name: Verify the AWS termination schedule before extending
       ansible.builtin.import_tasks: ../tasks/check-termination-schedule.yml
       vars:
-        schedule_pending_hours: "{{ bench_pending_hours }}"
+        schedule_pending_minutes: "{{ bench_pending_minutes }}"
 
     - name: Read the current Spot prices
       ansible.builtin.import_tasks: ../tasks/read-session-spot-price.yml
@@ -139,8 +141,8 @@
     - name: Estimate the additional cost and the new session total
       ansible.builtin.import_tasks: ../tasks/estimate-session-cost.yml
       vars:
-        cost_inputs: "{{ bench_session_outputs | combine({'hours': extend_total_hours, 'deadline_unix': extend_new_deadline_unix}) }}"
-        cost_added_hours: "{{ undef() if extend_finalizing else extend_hours }}"
+        cost_inputs: "{{ bench_session_outputs | combine({'minutes': extend_total_minutes, 'deadline_unix': extend_new_deadline_unix}) }}"
+        cost_added_minutes: "{{ undef() if extend_finalizing else extend_minutes }}"
 
     - name: Finish checking the already recorded extension
       ansible.builtin.meta: end_play
@@ -149,12 +151,12 @@
     - name: Show the extension before applying it
       ansible.builtin.debug:
         msg:
-          - "{{ pending_message if bench_pending_hours > 0 else extension_message }}"
+          - "{{ pending_message if bench_pending_minutes > 0 else extension_message }}"
           - "{{ bench_cost_summary }}"
       vars:
         pending_message: "Finishing the extension to {{ extend_new_deadline | bench_color('value') }}."
         extension_message: >-
-          Extending by {{ extend_hours }} h: deadline {{ bench_deadline_display }} -> {{ extend_new_deadline | bench_color('value') }},
+          Extending by {{ extend_minutes | bench_duration }}: deadline {{ bench_deadline_display }} -> {{ extend_new_deadline | bench_color('value') }},
           {{ extend_time_left_after | bench_color('limit') }} left afterwards
 
     - name: Verify SSH access before moving the AWS deadline
@@ -176,7 +178,7 @@
       no_log: true
       vars:
         extended_session:
-          hours: "{{ extend_total_hours | int }}"
+          minutes: "{{ extend_total_minutes }}"
           additional_prices: "{{ bench_additional_prices }}"
           alert_cost_summary: "{{ bench_alert_cost_summary }}"
 
@@ -205,7 +207,7 @@
             msg: >-
               WARNING: The instance's original deadline is less than two minutes away or has passed.
               The instance could shut down during the extension. Save any results now.
-          when: (bench_seconds_left | int) - bench_pending_hours * 3600 < 120
+          when: (bench_seconds_left | int) - bench_pending_minutes * 60 < 120
 
         - name: Recheck the deadline immediately before applying the extension
           ansible.builtin.assert:

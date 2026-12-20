@@ -4,6 +4,7 @@ ansible_shell_type: sh
 bench_aws_profile: mahdibm-materials
 bench_project: mahdibm-materials
 bench_tag_key: Project
+bench_min_minutes: 30
 bench_max_hours: 30
 bench_default_hours: 1
 bench_pricing_region: us-east-1
@@ -68,11 +69,11 @@ bench_known_hosts_file: "{{ bench_session_dir }}/known_hosts"
 bench_ssh_config_file: "{{ bench_session_dir }}/ssh_config"
 
 bench_seconds_left: "{{ (bench_session_outputs.deadline_unix | int) - (now().timestamp() | int) }}"
-bench_pending_hours: "{{ (bench_session_outputs.hours | int) - (bench_saved_vars.hours | default(bench_session_outputs.hours) | int) }}"
+bench_pending_minutes: "{{ bench_session_outputs.minutes - (bench_saved_vars.minutes | default(bench_session_outputs.minutes)) }}"
 bench_pending_extension: >-
   The instance may still shut down at the old deadline
-  ({{ '%H:%M:%S UTC' | strftime((bench_session_outputs.deadline_unix | int) - bench_pending_hours * 3600, utc=true) }}).
-  Run `{{ 'extend' | bench_command(additional_hours=bench_pending_hours) }}` to finish the extension without adding those hours again.
+  ({{ '%H:%M:%S UTC' | strftime((bench_session_outputs.deadline_unix | int) - bench_pending_minutes * 60, utc=true) }}).
+  Run `{{ 'extend' | bench_command(additional_hours=bench_pending_minutes | bench_hours_argument) }}` to finish the extension without adding that time again.
 bench_deadline_display: "{{ bench_session_outputs.deadline_unix | bench_display_time }}"
 bench_billing_notice: >-
   ── {{ now().timestamp() | bench_display_time | bench_color('value') }} ──

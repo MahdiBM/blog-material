@@ -10,6 +10,10 @@ output "session_name" {
   value = terraform.workspace
 }
 
+output "source" {
+  value = lookup(local.session_tags, "source", null)
+}
+
 output "instance_type" {
   value = var.instance_type
 }
@@ -30,8 +34,8 @@ output "availability_zone" {
   value = aws_instance.bench.availability_zone
 }
 
-output "hours" {
-  value = var.hours
+output "minutes" {
+  value = local.session_minutes
 }
 
 output "hourly_price_usd" {

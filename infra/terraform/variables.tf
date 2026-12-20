@@ -11,6 +11,12 @@ variable "launch_max_retries" {
   default = null
 }
 
+variable "tag_source" {
+  type        = bool
+  default     = true
+  description = "Keep the original tag set when extending or updating SSH on sessions created before the source tag."
+}
+
 variable "image" {
   type = object({
     id              = string
@@ -71,11 +77,20 @@ variable "root_volume_size_gib" {
 }
 
 variable "hours" {
-  type = number
+  type        = number
+  default     = null
+  description = "Lifetime in older saved session files."
+}
+
+variable "minutes" {
+  type    = number
+  default = null
 
   validation {
-    condition     = var.hours == floor(var.hours) && var.hours >= 1
-    error_message = "hours must be a whole number of at least 1."
+    condition = var.minutes == null ? try(var.hours > 0, false) : (
+      var.hours == null && var.minutes == floor(var.minutes) && var.minutes >= 1
+    )
+    error_message = "Supply a positive whole number of minutes or a positive number of hours."
   }
 }
 

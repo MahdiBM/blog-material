@@ -13,7 +13,7 @@
       account_id: "{{ bench_account_id }}"
       region: "{{ bench_region }}"
       instance_type: "{{ down_instance_type }}"
-      hours: 1
+      minutes: 60
       hourly_price_usd: "0"
       market: on-demand
       ssh_self_ip: false

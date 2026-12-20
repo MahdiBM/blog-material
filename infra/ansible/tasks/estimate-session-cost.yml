@@ -8,7 +8,7 @@
   ansible.builtin.set_fact:
     bench_additional_prices: "{{ cost_session.additional_prices }}"
     bench_alert_cost_summary: |-
-      Total session cost ({{ cost_session.hours }} h)
+      Total session cost ({{ cost_duration }})
       {{ costs.alert }}
       {% if burstable %}
       {{ credit_warning }}
@@ -19,7 +19,7 @@
         {{ costs.current }}
       {% endif %}
       {% if costs.table %}
-      {{ (cost_heading ~ ' · ' ~ cost_session.hours ~ ' h') | bench_heading }}
+      {{ (cost_heading ~ ' · ' ~ cost_duration) | bench_heading }}
       {{ costs.table }}
       {% if spot %}
         Interrupted   {{ cost_interruption | bench_color(interruption_style) }}   Linux Spot Instances · {{ bench_region }} · last 30 days
@@ -31,10 +31,11 @@
   vars:
     ansible_callback_diy_runner_on_ok_msg: ""
     cost_session: "{{ cost_inputs | default(bench_session_outputs) | bench_priced_session(bench_regional_prices) }}"
+    cost_duration: "{{ cost_session.minutes | bench_duration }}"
     cost_heading: "{{ 'SCHEDULED SESSION COST' if cost_session.state is defined else 'TOTAL SESSION COST' }}"
     spot: "{{ cost_session.market == 'spot' }}"
     current_spot: "{{ bench_session_spot_price.stdout | trim if bench_session_spot_price.rc | default(1) == 0 else '' }}"
-    costs: "{{ cost_session | bench_session_costs(current_spot, none | bench_palette, cost_added_hours | default(none)) }}"
+    costs: "{{ cost_session | bench_session_costs(current_spot, none | bench_palette, cost_added_minutes | default(none)) }}"
     burstable: "{{ up_burstable | default(cost_session.instance_type is match('^t[0-9]')) }}"
     credit_warning: >-
       {{ cost_session.instance_type }} is a burstable (T) type. CPU credits can affect benchmark results.

@@ -7,7 +7,7 @@
   no_log: true
   vars:
     current_session:
-      hours: "{{ bench_session_outputs.hours }}"
+      minutes: "{{ bench_session_outputs.minutes }}"
       alert_cost_summary: "{{ bench_session_outputs.alert_cost_summary | default(none) }}"
 
 - name: update-ssh-access | Change only the session's SSH rules

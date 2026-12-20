@@ -67,9 +67,9 @@
          | unique }}
   when: install_swift__extra_installs | length > 0
 
-- name: extras | Verify each additional Swift toolchain once
+- name: extras | Verify newly installed Swift toolchains
   ansible.builtin.include_tasks: verify-toolchain.yml
-  loop: "{{ install_swift__extra_versions | reject('equalto', bench_swift_version) | list }}"
+  loop: "{{ install_swift__extra_versions | difference(install_swift__installed | map(attribute='version.name')) }}"
   loop_control:
     loop_var: install_swift__verify_toolchain
 

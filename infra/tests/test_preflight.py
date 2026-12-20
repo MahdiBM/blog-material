@@ -159,7 +159,7 @@ class PreflightTests(unittest.TestCase):
             f"    - ansible.builtin.import_tasks: {ANSIBLE}/tasks/estimate-session-cost.yml\n"
             "      vars:\n"
             "        cost_inputs:\n"
-            "          market: spot\n          instance_type: t3.micro\n          hours: 3\n"
+            "          market: spot\n          instance_type: t3.micro\n          minutes: 180\n"
             "          availability_zone: us-east-2a\n          spot_hourly_price_usd: '0.0053'\n"
             "          hourly_price_usd: '0.0534'\n          root_volume_size_gib: '{{ bench_root_volume_size_gib }}'\n"
             "          deadline_unix: 1893456000\n"
@@ -398,7 +398,7 @@ class PreflightTests(unittest.TestCase):
         session = {
             "account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2a",
             "instance_id": "i-bench", "instance_type": "c9gd.medium", "public_ip": "192.0.2.1",
-            "hours": 2, "market": "on-demand", "hourly_price_usd": "0.0534",
+            "minutes": 120, "market": "on-demand", "hourly_price_usd": "0.0534",
             "deadline_unix": 1893459600, "deadline_calendar": "2030-01-01 01:00:00 UTC",
         }
         self.responses["get-schedule"] = {"error": "ResourceNotFoundException"}
@@ -432,7 +432,7 @@ class PreflightTests(unittest.TestCase):
         session = {
             "account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2a",
             "instance_id": "i-bench", "instance_type": "c8g.metal-24xl", "public_ip": "192.0.2.1",
-            "hours": 2, "market": "on-demand", "hourly_price_usd": "1.25",
+            "minutes": 120, "market": "on-demand", "hourly_price_usd": "1.25",
             "deadline_unix": 1893459600, "deadline_calendar": "2030-01-01 01:00:00 UTC",
         }
         spec = {"type": session["instance_type"], "architectures": ["arm64"], "metal": True, "vcpus": 96, "memory": 196608}
@@ -465,7 +465,7 @@ class PreflightTests(unittest.TestCase):
             bench_session_outputs={
                 "account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2c",
                 "instance_id": "i-bench", "instance_type": "c9gd.medium", "public_ip": "192.0.2.1",
-                "hours": 2, "market": "spot", "hourly_price_usd": "0.0534",
+                "minutes": 120, "market": "spot", "hourly_price_usd": "0.0534",
                 "additional_prices": {"disk_hourly_usd": "0.002150537634408602150537634409", "ipv4_hourly_usd": "0.005"},
                 "deadline_unix": 1893459600, "deadline_calendar": "2030-01-01 01:00:00 UTC",
             },
@@ -777,6 +777,22 @@ class PreflightTests(unittest.TestCase):
                 self.assertIn("This session has no recorded benchmark AMI", output)
                 self.assertFalse((self.root / "get-caller-identity.called").exists(), output)
 
+    def test_resume_compares_the_rounded_duration_in_minutes(self):
+        self.responses["describe-instances"] = ["running", None, None]
+        session = {
+            "account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2a",
+            "instance_id": "i-bench", "instance_type": "c9gd.medium", "public_ip": "192.0.2.1",
+            "minutes": 30, "market": "on-demand", "hourly_price_usd": "0.0534", "image": {"mode": "ami"},
+            "deadline_unix": 1893459600, "deadline_calendar": "2030-01-01 01:00:00 UTC",
+        }
+        for hours, message in (("0.27382", "Cannot resume without"), ("0.50001", "30 min, deadline")):
+            with self.subTest(hours=hours):
+                output = self.run_playbook(
+                    "playbooks/up.yml", session="ci", succeeds=False, bench_options={"hours": hours},
+                    bench_session_exists=True, bench_session_outputs=session, bench_session_dir=str(self.root), bench_seconds_left=600,
+                )
+                self.assertIn(message, output)
+
     def test_down_waits_for_termination_before_destroying_the_schedule(self):
         selected, _ = self.recorded_instance()
         self.run_playbook("playbooks/down.yml", succeeds=True, **selected)
@@ -987,19 +1003,19 @@ esac
         for leftovers in ([], [["vol-left", "available", []]]):
             with self.subTest(leftovers=leftovers):
                 output, calls = self.run_launch(leftovers=leftovers)
-                self.assertEqual(calls.count("apply"), 8, output)
-                for attempt in range(2, 9):
-                    self.assertIn(
-                        "InsufficientInstanceCapacity · EC2 has no capacity for c9gd.medium in us-east-2a · "
-                        f"next launch attempt {attempt} in 0s (4 min limit)",
-                        output,
-                    )
+                self.assertEqual(calls.count("apply"), 2, output)
+                self.assertEqual(output.count("next launch attempt"), 1, output)
+                self.assertIn(
+                    "InsufficientInstanceCapacity · EC2 has no capacity for c9gd.medium in us-east-2a · "
+                    "next launch attempt 2 in 0s (4 min limit)",
+                    output,
+                )
                 self.assertNotIn("192.0.2.1", output)
                 self.assertNotIn("Unrelated Terraform stdout", output)
                 self.assertNotIn("Waiting for EC2 to confirm termination", output)
                 cleanup = output.index("Using the AWS profile")
                 self.assertLess(output.index("Server.InsufficientInstanceCapacity: test <IP>"), cleanup)
-                self.assertLess(output.index("Reached the limit of 8 launch attempts."), cleanup)
+                self.assertLess(output.index("Reached the limit of 2 launch attempts."), cleanup)
                 self.assertLess(output.index("Terraform allows up to 3 attempts per EC2 request."), cleanup)
                 self.assertEqual((self.root / "session").exists(), bool(leftovers))
                 if leftovers:
@@ -1007,8 +1023,9 @@ esac
                     self.assertNotIn("make up ARGS=", output)
                 else:
                     self.assertIn("Try us-east-2c at $0.0500/h", output)
-                    self.assertIn("Verified that no session resources remain", output)
-                    self.assertLess(cleanup, output.index(retry))
+                    verified = output.index("Verified that no session resources remain")
+                    self.assertLess(cleanup, verified)
+                    self.assertLess(verified, output.index(retry))
                     for market in ("spot", "on-demand"):
                         self.assertIn(f"make up ARGS='-n ci -t c9gd.medium -H 2 -m {market} --zone=us-east-2a -- -vv'", output)
                     self.assertIn("--market on-demand", output)
@@ -1051,27 +1068,22 @@ esac
         self.assertNotIn("Unrelated Terraform stdout", output)
 
     def test_launch_reports_when_the_deadline_stops_capacity_retries(self):
-        output, calls = self.run_launch(
-            up_capacity_deadline="{{ 0 if up_launch.attempts >= 5 else now().timestamp() + 240 }}",
-        )
-        self.assertEqual(calls.count("apply"), 5, output)
-        self.assertIn("next launch attempt 5 in 0s (4 min limit)", output)
-        self.assertNotIn("next launch attempt 6", output)
-        self.assertIn("Launch attempt 5 failed. No time to retry within the 4 min limit.", output)
-        self.assertNotIn("Reached the limit of 8 launch attempts.", output)
+        output, calls = self.run_launch(up_capacity_deadline=0)
+        self.assertEqual(calls.count("apply"), 1, output)
+        self.assertIn("Server.InsufficientInstanceCapacity", output)
+        self.assertNotIn("next launch attempt", output)
+        self.assertIn("Launch attempt 1 failed. No time to retry within the 4 min limit.", output)
+        self.assertNotIn("Reached the limit of 2 launch attempts.", output)
         self.assertLess(output.index("Terraform allows up to 3 attempts per EC2 request."), output.index("exceeded maximum number of attempts, 3"))
+        self.assertIn("Verified that no session resources remain", output)
 
-    def test_launch_does_not_retry_other_errors_or_after_the_capacity_deadline(self):
-        for error, variables in (
-            ("UnauthorizedOperation", {"apply_error": "Error: UnauthorizedOperation"}),
-            ("Server.InsufficientInstanceCapacity", {"up_capacity_deadline": 0}),
-        ):
-            with self.subTest(error=error):
-                output, calls = self.run_launch(**variables)
-                self.assertEqual(calls.count("apply"), 1, output)
-                self.assertIn(error, output)
-                self.assertNotIn("next launch attempt", output)
-                self.assertIn("Verified that no session resources remain", output)
+    def test_launch_does_not_retry_other_errors(self):
+        error = "Error: UnauthorizedOperation"
+        output, calls = self.run_launch(apply_error=error)
+        self.assertEqual(calls.count("apply"), 1, output)
+        self.assertIn(error, output)
+        self.assertNotIn("next launch attempt", output)
+        self.assertIn("Verified that no session resources remain", output)
 
     def test_launch_plan_failure_reports_stderr_without_retrying(self):
         error = "Error: invalid Terraform configuration"
@@ -1166,7 +1178,8 @@ esac
         self.assertIn(
             "make aws ARGS='sns create-topic --name mahdibm-materials-alerts --tags "
             "Key=Project,Value=mahdibm-materials Key=ManagedBy,Value=terraform "
-            "Key=mahdibm-materials-costs,Value=bootstrap Key=mahdibm-materials-session-costs,Value=bootstrap --region us-east-2'",
+            "Key=mahdibm-materials-costs,Value=bootstrap Key=mahdibm-materials-session-costs,Value=bootstrap "
+            "Key=source,Value=https://github.com/MahdiBM/blog-material --region us-east-2'",
             output,
         )
         self.assertEqual(output.count("--desired-value 96 "), 2, output)

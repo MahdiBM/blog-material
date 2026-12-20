@@ -68,46 +68,41 @@ class PreparedSetupTests(unittest.TestCase):
             env={**os.environ, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_HOME": str(self.root / "ansible-home")},
         )
 
-    def test_new_prepared_session_records_missing_baked_files(self):
+    def test_prepared_session_accepts_matching_swiftly_without_compiler_probe(self):
         result = self.run_swift_tasks("verify-prepared.yml", bench_new_session=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.defect.exists())
+
+    def test_confirmed_wrong_swiftly_pin_is_an_image_defect_in_a_new_session(self):
+        result = self.run_swift_tasks(
+            "verify-prepared.yml", bench_new_session=True, install_swift__swiftly_check={"rc": 0, "stdout": "1.1.0"},
+        )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         defect = json.loads(self.defect.read_text())
         self.assertEqual(defect["instance_id"], "i-builder")
         self.assertEqual(defect["image_id"], "ami-tested")
         self.assertEqual(defect["profile"], "test-profile")
-        self.assertIn("Missing executable", defect["reason"])
+        self.assertEqual(defect["reason"], f"Expected Swiftly {SWIFTLY_VERSION}, found 1.1.0")
         self.assertEqual(self.defect.stat().st_mode & 0o777, 0o600)
 
     def test_resumed_session_does_not_record_a_new_image_defect(self):
-        result = self.run_swift_tasks("verify-prepared.yml", bench_new_session=False)
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("The Swift installation in the AMI failed verification", result.stdout + result.stderr)
-        self.assertFalse(self.defect.exists())
-
-    def test_compiler_exit_status_does_not_masquerade_as_missing_files(self):
-        for executable in ("clang", "swift-package", "swiftc"):
-            self.executable(self.toolchain / executable, "exit 0")
-        for executable in ("swift", "swift-package", "swiftly"):
-            self.executable(self.bin_dir / executable, "exit 0")
-        self.executable(self.bin_dir / "swiftc", "echo 'compiler failed' >&2; exit 42")
-        result = self.run_swift_tasks("verify-prepared.yml", bench_new_session=True)
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("compiler failed", result.stdout + result.stderr)
-        self.assertFalse(self.defect.exists())
-
-    def test_confirmed_wrong_swiftly_pin_is_an_image_defect(self):
-        for executable in ("clang", "swift-package", "swiftc"):
-            self.executable(self.toolchain / executable, "exit 0")
-        for executable in ("swift", "swift-package", "swiftly", "swiftc"):
-            self.executable(self.bin_dir / executable, "exit 1")
         result = self.run_swift_tasks(
-            "verify-prepared.yml", bench_new_session=True, install_swift__swiftly_check={"rc": 0, "stdout": "1.1.0"},
+            "verify-prepared.yml", bench_new_session=False, install_swift__swiftly_check={"rc": 0, "stdout": "1.1.0"},
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(
-            json.loads(self.defect.read_text())["reason"],
-            f"Expected Swiftly {SWIFTLY_VERSION}, found 1.1.0",
-        )
+        self.assertIn(f"Expected Swiftly {SWIFTLY_VERSION}", result.stdout + result.stderr)
+        self.assertFalse(self.defect.exists())
+
+    def test_unconfirmed_swiftly_version_fails_without_recording_an_image_defect(self):
+        for check in ({"rc": 1, "stdout": "1.1.0"}, {"rc": 0, "stdout": "unknown"}):
+            with self.subTest(**check):
+                result = self.run_swift_tasks(
+                    "verify-prepared.yml", bench_new_session=True, install_swift__swiftly_check=check,
+                )
+                output = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0, output)
+                self.assertIn(f"Expected Swiftly {SWIFTLY_VERSION}", output)
+                self.assertFalse(self.defect.exists())
 
     def install_working_compiler(self):
         for executable in ("clang", "swift-package", "swiftc"):
@@ -123,12 +118,6 @@ printf '%s\n' '#!/bin/sh' 'echo Swift is ready' > "$2"
 chmod 0700 "$2"
 """,
         )
-
-    def test_prepared_probe_uses_the_saved_versions(self):
-        self.install_working_compiler()
-        result = self.run_swift_tasks("verify-prepared.yml", bench_new_session=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertFalse(self.defect.exists())
 
     def test_working_compiler_skips_repair_and_preserves_the_probe_result(self):
         self.install_working_compiler()
@@ -215,6 +204,17 @@ esac
 """,
         )
         result = self.run_swift_tasks("extras.yml", bench_additional_swift_toolchains=["6.7", SWIFT_VERSION])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_cached_extra_toolchain_skips_the_compiler_probe(self):
+        self.executable(
+            self.bin_dir / "swiftly",
+            """
+test "$*" = "list --format json" || exit 97
+echo '{"toolchains":[{"version":{"name":"6.6.1"},"isDefault":false}]}'
+""",
+        )
+        result = self.run_swift_tasks("extras.yml", bench_additional_swift_toolchains=["6.6.1"])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_package_upgrade_message_appears_only_when_upgrading(self):

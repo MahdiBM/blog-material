@@ -1,9 +1,15 @@
+locals {
+  session_minutes = max(module.constants.min_minutes, var.minutes != null ? var.minutes : ceil(coalesce(var.hours, 0) * 60))
+  whole_hours     = local.session_minutes % 60 == 0
+}
+
 resource "time_offset" "deadline" {
-  offset_hours = var.hours
+  offset_hours   = local.whole_hours ? local.session_minutes / 60 : null
+  offset_minutes = local.whole_hours ? null : local.session_minutes
 
   lifecycle {
     postcondition {
-      condition     = var.hours <= module.constants.max_hours || timecmp(self.rfc3339, timeadd(plantimestamp(), "${module.constants.max_hours}h")) <= 0
+      condition     = local.session_minutes <= module.constants.max_hours * 60 || timecmp(self.rfc3339, timeadd(plantimestamp(), "${module.constants.max_hours}h")) <= 0
       error_message = "The deadline ${self.rfc3339} is more than ${module.constants.max_hours} h from now."
     }
   }

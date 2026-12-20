@@ -26,7 +26,7 @@
 - name: read-session | Record the session
   ansible.builtin.set_fact:
     bench_session_exists: "{{ bench_state_outputs is not skipped }}"
-    bench_session_outputs: "{{ recorded | combine(outputs) if bench_state_outputs is not skipped else {} }}"
+    bench_session_outputs: "{{ recorded | combine(outputs) | bench_session_in_minutes if bench_state_outputs is not skipped else {} }}"
   vars:
     recorded: >-
       {{ ({'root_volume_size_gib': bench_recorded_volume_size_gib} if bench_recorded_volume_size_gib is defined else {})

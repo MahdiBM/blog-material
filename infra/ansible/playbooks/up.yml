@@ -9,7 +9,7 @@
     up_resume: "{{ bench_options.type is not defined }}"
     up_instance_type: "{{ bench_options.type | default('') }}"
     up_standard_instance: "{{ up_instance_type is match(bench_standard_instance_pattern) }}"
-    up_hours: "{{ bench_options.hours | default(bench_default_hours) | string }}"
+    up_minutes: "{{ bench_options.hours | default(bench_default_hours) | bench_minutes(bench_min_minutes) }}"
     up_market: "{{ bench_options.market | default(bench_default_market) }}"
     up_zone: "{{ bench_options.zone | default('') }}"
     up_ssh_ip: "{{ bench_options.ssh_ip | default('') }}"
@@ -22,7 +22,8 @@
     up_usage: |-
       Create a new session with `make up ARGS='--name <name> --type <instance-type>'`.
       To resume an existing session, omit --type: `make up ARGS='--name <name>'`.
-      --type has the form family.size; --hours is a whole number from 1 to {{ bench_max_hours }}, {{ bench_default_hours }} by default
+      --type has the form family.size
+      --hours is a positive number up to {{ bench_max_hours }} (default {{ bench_default_hours }})
       --market is {{ bench_markets | join(' or ') }}, {{ bench_default_market }} by default. This setup caps the Spot price at the On-Demand price.
       --zone is an availability zone such as eu-central-1a
       --ssh-ip is self-ip (default) or comma-separated IPv4/IPv6 CIDRs including at least one IPv4 range
@@ -48,7 +49,7 @@
       ansible.builtin.assert:
         that:
           - up_instance_type | length == 0 or up_instance_type is match('^[a-z0-9-]+\.[a-z0-9-]+$')
-          - up_hours is match('^[1-9][0-9]{0,2}$')
+          - up_minutes > 0
           - up_market in bench_markets
           - up_zone | length == 0 or up_zone is match('^[a-z]{2}(-[a-z0-9]+)+-[0-9]+[a-z]$')
           - up_self_ip or up_ssh_ip.split(',') | reject('match', up_ipv4_cidr) | reject('match', up_ipv6_cidr) | length == 0
@@ -64,7 +65,7 @@
         that:
           - up_resume == bench_session_exists
           - up_resume or not bench_legacy_session
-          - up_resume or up_hours | int <= bench_max_hours
+          - up_resume or up_minutes <= bench_max_hours * 60
         fail_msg: |-
           The saved session does not match the requested operation. Check `make status`.
           {{ up_usage }}
@@ -95,7 +96,7 @@
           - bench_account_id == bench_build.account
           - bench_region == bench_build.region
           - bench_build.image.mode == 'builder'
-          - not up_resume and up_market == 'on-demand' and up_hours == '1'
+          - not up_resume and up_market == 'on-demand' and up_minutes == 60
           - up_instance_type == bench_build.instance_type
           - bench_session_name == bench_build.workspace
         quiet: true
@@ -134,12 +135,12 @@
         - name: Refuse to replace the existing instance
           ansible.builtin.assert:
             that:
-              - bench_options.hours is not defined or up_hours | int == bench_session_outputs.hours | int
+              - bench_options.hours is not defined or up_minutes == bench_session_outputs.minutes
               - bench_options.market is not defined or up_market == bench_session_outputs.market
               - up_zone | length == 0 or up_zone == bench_session_outputs.availability_zone
             fail_msg: |-
               Existing session: {{ bench_session_outputs.instance_type }} ({{ bench_session_outputs.market | title }} Instance, {{ bench_instance_state }})
-              in {{ bench_session_outputs.availability_zone }}, {{ bench_session_outputs.hours }} h, deadline {{ bench_deadline_display }}.
+              in {{ bench_session_outputs.availability_zone }}, {{ bench_session_outputs.minutes | bench_duration }}, deadline {{ bench_deadline_display }}.
               To resume with the saved settings, run `make up ARGS='-n {{ bench_session_name }}'`.
               To add an hour, run `{{ 'extend' | bench_command(additional_hours=1) }}`.
               To launch another instance, choose a different `--name` and specify `--type`.
@@ -182,7 +183,7 @@
         - name: Require a confirmed deadline before resuming setup
           ansible.builtin.assert:
             that:
-              - bench_pending_hours == 0
+              - bench_pending_minutes == 0
             fail_msg: "{{ bench_pending_extension }}"
             quiet: true
 
@@ -431,7 +432,7 @@
           ansible.builtin.import_tasks: ../tasks/estimate-session-cost.yml
           vars:
             cost_inputs:
-              hours: "{{ up_hours }}"
+              minutes: "{{ up_minutes }}"
               market: "{{ up_market }}"
               hourly_price_usd: "{{ up_hourly_price_usd }}"
               root_volume_size_gib: "{{ bench_root_volume_size_gib }}"
@@ -504,7 +505,7 @@
               instance_type: "{{ up_instance_type }}"
               image: "{{ up_image }}"
               root_volume_size_gib: "{{ bench_root_volume_size_gib }}"
-              hours: "{{ up_hours | int }}"
+              minutes: "{{ up_minutes }}"
               hourly_price_usd: "{{ up_hourly_price_usd }}"
               additional_prices: "{{ bench_additional_prices }}"
               alert_cost_summary: "{{ bench_alert_cost_summary }}"

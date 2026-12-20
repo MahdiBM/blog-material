@@ -81,6 +81,10 @@ output "ssh_user" {
   value = local.ssh_user
 }
 
+output "min_minutes" {
+  value = local.min_minutes
+}
+
 output "max_hours" {
   value = local.max_hours
 }

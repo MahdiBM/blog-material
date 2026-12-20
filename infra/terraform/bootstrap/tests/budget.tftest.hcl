@@ -102,6 +102,7 @@ run "session_support" {
   assert {
     condition = (
       aws_scheduler_schedule_group.bench.name == "mahdibm-materials" &&
+      module.constants.tags.bootstrap.source == "https://github.com/MahdiBM/blog-material" &&
       module.constants.tags.bootstrap["mahdibm-materials-session-costs"] == "bootstrap" &&
       aws_ce_cost_allocation_tag.session_name.tag_key == "mahdibm-materials-session-costs" &&
       aws_ce_cost_allocation_tag.session_name.status == "Active"

@@ -69,6 +69,8 @@ data "aws_subnets" "selected" {
 locals {
   legacy_session = terraform.workspace == "default"
 
+  session_tags = { for key, value in module.constants.tags.session : key => value if var.tag_source || key != "source" }
+
   session_status = "make status ARGS='--name ${terraform.workspace}'"
   session_down   = "make down ARGS='--name ${terraform.workspace}'"
   session_extend = "make extend ARGS='--name ${terraform.workspace} --additional-hours 1'"

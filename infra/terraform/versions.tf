@@ -24,6 +24,6 @@ provider "aws" {
   max_retries         = var.launch_max_retries
 
   default_tags {
-    tags = module.constants.tags.session
+    tags = local.session_tags
   }
 }

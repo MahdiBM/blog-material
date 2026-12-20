@@ -3,7 +3,7 @@
   vars:
     up_capacity_minutes: 4
     up_capacity_delay: 30
-    up_capacity_retries: 7
+    up_capacity_retries: 1
     up_ec2_request_attempts: 3
     up_capacity_retries_exhausted: "{{ up_launch.attempts | default(1) > up_capacity_retries }}"
     up_launch_code: "{{ up_launch.stderr | default('', true) | bench_launch_error_code }}"

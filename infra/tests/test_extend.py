@@ -39,16 +39,16 @@ class ExtendTests(unittest.TestCase):
         self.saved = self.root / "terraform.tfvars.json"
         self.marker = self.root / "extend.tfvars.json"
 
-    def run_extend(self, *, saved_hours, aws_hours, succeed, marker_hours=None, schedule_matches=True, legacy_disk=None):
-        self.saved.write_text(json.dumps({"hours": saved_hours, "ssh_cidrs": ["192.0.2.1/32"]}))
-        if marker_hours is not None:
-            self.marker.write_text(json.dumps({"hours": marker_hours, "ssh_cidrs": ["192.0.2.2/32"]}))
-        deadline = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=2)
+    def run_extend(self, *, saved, aws, succeed, marker=None, additional_hours=1, schedule_matches=True, legacy_disk=None):
+        self.saved.write_text(json.dumps({**saved, "ssh_cidrs": ["192.0.2.1/32"]}))
+        if marker is not None:
+            self.marker.write_text(json.dumps({**marker, "ssh_cidrs": ["192.0.2.2/32"]}))
+        deadline = datetime.now(UTC).replace(microsecond=0) + timedelta(**aws)
         schedule_deadline = deadline if schedule_matches else deadline - timedelta(hours=1)
         outputs = {
             "account_id": "123456789012", "region": "us-east-2", "availability_zone": "us-east-2a",
             "instance_id": "i-bench", "instance_type": "c9gd.medium", "public_ip": "192.0.2.3",
-            "hours": aws_hours, "market": "on-demand", "hourly_price_usd": "0.05",
+            **aws, "market": "on-demand", "hourly_price_usd": "0.05",
             "additional_prices": {"disk_hourly_usd": "0.002150537634408602150537634409", "ipv4_hourly_usd": "0.005"},
             "deadline_unix": int(deadline.timestamp()), "deadline_calendar": deadline.strftime("%Y-%m-%d %H:%M:%S"),
         }
@@ -68,7 +68,7 @@ class ExtendTests(unittest.TestCase):
             },
         }
         variables = {
-            "bench_options": {"additional_hours": 1},
+            "bench_options": {"additional_hours": additional_hours},
             "bench_terraform_dir": str(self.root),
             "bench_session_dir": str(self.root),
             "ansible_ssh_executable": str(self.root / "ssh"),
@@ -108,7 +108,7 @@ class ExtendTests(unittest.TestCase):
         curl = self.root / "curl"
         curl.write_text("#!/usr/bin/env bash\nexit 1\n")
         curl.chmod(0o700)
-        output = self.run_extend(saved_hours=3, aws_hours=3, marker_hours=3, succeed=True)
+        output = self.run_extend(saved={"hours": 3}, aws={"hours": 3}, marker={"hours": 3}, succeed=True)
         self.assertIn("Session already extended. No more time added.", output)
         self.assertIn("c9gd.medium · AWS Graviton5 · arm64 · 1 vCPU · 2 GiB RAM · PMU:", output)
         self.assertIn("TOTAL SESSION COST · 3 h", output)
@@ -117,18 +117,18 @@ class ExtendTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
 
     def test_recorded_retry_preserves_the_marker_if_aws_has_a_different_deadline(self):
-        output = self.run_extend(saved_hours=3, aws_hours=3, marker_hours=3, succeed=False, schedule_matches=False)
+        output = self.run_extend(saved={"hours": 3}, aws={"hours": 3}, marker={"hours": 3}, succeed=False, schedule_matches=False)
         self.assertIn("AWS termination is unconfirmed", output)
         self.assertTrue(self.marker.exists())
 
     def test_new_and_earlier_interrupted_extensions_still_prepare_the_target(self):
-        for aws_hours, marker_hours, message in (
-            (2, None, "Extending by 1 h"),
-            (2, 3, "Extending by 1 h"),
-            (3, 3, "Finishing the extension"),
+        for aws, marker, message in (
+            ({"minutes": 120}, None, "Extending by 1 h"),
+            ({"minutes": 120}, {"minutes": 180}, "Extending by 1 h"),
+            ({"minutes": 180}, {"minutes": 180}, "Finishing the extension"),
         ):
-            with self.subTest(aws_hours=aws_hours, marker_hours=marker_hours):
-                output = self.run_extend(saved_hours=2, aws_hours=aws_hours, marker_hours=marker_hours, succeed=False)
+            with self.subTest(aws=aws, marker=marker):
+                output = self.run_extend(saved={"minutes": 120}, aws=aws, marker=marker, succeed=False)
                 self.assertIn(message, output)
                 self.assertIn("TOTAL SESSION COST · 3 h", output)
                 self.assertRegex(output, r"Estimated\s+\$0\.1500\s+\$0\.0215\s+\$0\.1715")
@@ -136,7 +136,24 @@ class ExtendTests(unittest.TestCase):
                 self.assertIn("Could not reach the instance", output)
 
     def test_extension_prices_the_recorded_disk_when_legacy_outputs_lack_size_and_rates(self):
-        output = self.run_extend(saved_hours=2, aws_hours=2, succeed=False, legacy_disk=30)
+        output = self.run_extend(saved={"hours": 2}, aws={"hours": 2}, succeed=False, legacy_disk=30)
         self.assertRegex(output, r"30 GiB gp3 disk ~\$0\.003[2-6]/h · Public IPv4 \$0\.0050/h")
         self.assertNotIn("unavailable", output)
         self.assertIn("Could not reach the instance", output)
+
+    def test_decimal_extension_rounds_once_even_when_retrying_a_legacy_session(self):
+        for aws, message in (({"hours": 2}, "Extending by 30 min"), ({"minutes": 150}, "Finishing the extension")):
+            with self.subTest(aws=aws):
+                output = self.run_extend(saved={"hours": 2}, aws=aws, additional_hours="0.27382", succeed=False)
+                self.assertIn(message, output)
+                self.assertIn("TOTAL SESSION COST · 2 h 30 min", output)
+                self.assertIn("Added 30 min", output)
+                self.assertIn("Could not reach the instance", output)
+
+    def test_extension_near_the_cap_suggests_waiting_for_a_half_hour(self):
+        output = self.run_extend(
+            saved={"minutes": 1785}, aws={"minutes": 1785}, additional_hours="0.1", succeed=False,
+        )
+        self.assertIn("--additional-hours 0.5", output)
+        self.assertIn("Wait until 29 h 30 min", output)
+        self.assertIn("Adding 30 min", output)

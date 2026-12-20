@@ -115,6 +115,13 @@ def bench_usd(hourly_price, hours=1, *, maximum=False):
     return format(rounded_usd(Decimal(str(hourly_price)) * int(hours), maximum=maximum), "f")
 
 
+def bench_duration(minutes):
+    hours, remainder = divmod(minutes, 60)
+    if not hours:
+        return f"{remainder} min"
+    return f"{hours} h {remainder} min" if remainder else f"{hours} h"
+
+
 def positive_price(value):
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", str(value)):
         return None
@@ -132,23 +139,23 @@ def hourly_price(price, *, approximate=False, maximum=False):
     return f"{'~' if approximate else ''}${bench_usd(price, maximum=maximum)}/h"
 
 
-def additional_prices(session, start, hours=None):
+def additional_prices(session, start, minutes=None):
     prices = session.get("additional_prices") or {}
     ipv4 = positive_price(prices.get("ipv4_hourly_usd"))
     disk = positive_price(prices.get("disk_hourly_usd"))
     gp3 = positive_price(prices.get("gp3_monthly_usd_per_gib"))
     size = session.get("root_volume_size_gib")
-    if hours is None:
+    if minutes is None:
         if gp3 and size:
             disk = gp3 * size / (24 * monthrange(start.year, start.month)[1])
         return disk, ipv4
 
     if ipv4:
-        ipv4 *= hours
+        ipv4 = ipv4 * minutes / 60
     if not gp3 or not size:
-        return disk * hours if disk else None, ipv4
+        return disk * minutes / 60 if disk else None, ipv4
 
-    end = start + timedelta(hours=hours)
+    end = start + timedelta(minutes=minutes)
     disk = Decimal(0)
     while start < end:
         days = monthrange(start.year, start.month)[1]
@@ -382,11 +389,11 @@ def hourly_costs(session, state, spot_price, now):
     return combined_price(rate, extra), combined_price(on_demand, extra), extra
 
 
-def session_cost_rows(session, start, hours, rate, on_demand):
-    extra = combined_price(*additional_prices(session, start, hours))
+def session_cost_rows(session, start, minutes, rate, on_demand):
+    extra = combined_price(*additional_prices(session, start, minutes))
 
     def amounts(price, *, maximum=False):
-        instance = rounded_usd(price * hours, maximum=maximum) if price is not None else None
+        instance = rounded_usd(price * minutes / 60, maximum=maximum) if price is not None else None
         additional = rounded_usd(extra, maximum=maximum) if extra is not None else None
         total = combined_price(instance, additional)
         return tuple("unavailable" if amount is None else f"${amount:f}" for amount in (instance, additional, total))
@@ -394,8 +401,8 @@ def session_cost_rows(session, start, hours, rate, on_demand):
     return amounts(rate), amounts(on_demand, maximum=True)
 
 
-def bench_session_costs(session, current_spot, palette, added_hours=None):
-    hours = int(session["hours"])
+def bench_session_costs(session, current_spot, palette, added_minutes=None):
+    minutes = session["minutes"]
     spot = session["market"] == "spot"
     on_demand = positive_price(session["hourly_price_usd"])
     rate = positive_price(session.get("spot_hourly_price_usd", current_spot)) if spot else on_demand
@@ -421,8 +428,8 @@ def bench_session_costs(session, current_spot, palette, added_hours=None):
 
     start = now
     if session.get("deadline_unix"):
-        start = datetime.fromtimestamp(int(session["deadline_unix"]), UTC) - timedelta(hours=hours)
-    estimate_row, maximum_row = session_cost_rows(session, start, hours, rate, on_demand)
+        start = datetime.fromtimestamp(int(session["deadline_unix"]), UTC) - timedelta(minutes=minutes)
+    estimate_row, maximum_row = session_cost_rows(session, start, minutes, rate, on_demand)
     rows = [
         ("", "Instance", "Disk + IPv4", "Total"),
         ("Estimated", *estimate_row),
@@ -451,13 +458,12 @@ def bench_session_costs(session, current_spot, palette, added_hours=None):
     details = f"{disk_label} {hourly_price(disk, approximate=True)} · Public IPv4 {hourly_price(ipv4)}"
     lines.append("  " + highlight(details, palette.get("additional" if disk and ipv4 else "warning"), bold=True))
     alert.append(details)
-    if added_hours is not None:
-        added_hours = int(added_hours)
-        added_start = start + timedelta(hours=hours - added_hours)
-        estimate, maximum = (row[-1] for row in session_cost_rows(session, added_start, added_hours, rate, on_demand))
+    if added_minutes is not None:
+        added_start = start + timedelta(minutes=minutes - added_minutes)
+        estimate, maximum = (row[-1] for row in session_cost_rows(session, added_start, added_minutes, rate, on_demand))
         added_estimate = highlight(estimate, palette.get("warning" if estimate == "unavailable" else "price"), bold=True)
         added_maximum = highlight(maximum, palette.get("warning" if maximum == "unavailable" else "limit"), bold=True)
-        lines.append(f"  Added {added_hours} h     Estimated {added_estimate} · Maximum {added_maximum} (included above)")
+        lines.append(f"  Added {bench_duration(added_minutes)}     Estimated {added_estimate} · Maximum {added_maximum} (included above)")
     return {"table": "\n".join(lines), "alert": "\n".join(alert), "current": current}
 
 
@@ -703,6 +709,7 @@ class FilterModule:
             "bench_instance_hardware": bench_instance_hardware,
             "bench_session_hardware": bench_session_hardware,
             "bench_session_costs": bench_session_costs,
+            "bench_duration": bench_duration,
             "bench_session_table": bench_session_table,
             "bench_standard_usage": bench_standard_usage,
             "bench_launch_error_code": bench_launch_error_code,

@@ -21,6 +21,7 @@ else:
 
 INFRA = Path(__file__).resolve().parent.parent
 PROJECT = "mahdibm-materials"
+SOURCE_URL = "https://github.com/MahdiBM/blog-material"
 BUILDER_VOLUME_GIB = 16
 ARCHITECTURES = {"x86_64": ("amd64", "uefi-preferred", "x86"), "arm64": ("arm64", "uefi", "arm")}
 SWIFT_ROLE_DEFAULTS = "ansible/roles/install_swift/defaults/main.yml"
@@ -749,6 +750,7 @@ class Images:
 
     def create_image_args(self, entry, instance_id):
         tag_list = [{"Key": key, "Value": val} for key, val in self.capture_tags(entry).items()]
+        tag_list.append({"Key": "source", "Value": SOURCE_URL})
         tag_specifications = [{"ResourceType": kind, "Tags": tag_list} for kind in ("image", "snapshot")]
         return ("--instance-id", instance_id, "--name", image_name(entry), "--no-reboot",
                 "--tag-specifications", json.dumps(tag_specifications))

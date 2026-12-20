@@ -26,7 +26,7 @@ Read the sections below for more accurate info, but in short, it'll go like this
   - [Uninstallation](#uninstallation) option is also supported.
 - You then have to wait for AWS to accept quota increase and turn on your allocation tags.
 - After the wait is done, you run benchmark instances, ssh into them, then down them.
-  - Via commands like `make up ARGS='--name instance-c9gd --type c9gd.medium' --hours 1`.
+  - Via commands like `make up ARGS='--name instance-c9gd --type c9gd.medium --hours 0.5'`.
   - You can use commands like `make list-machines ARGS='--min-gen 8 --pmu'` to choose your machines.
   - You'll be paying for them accordingly (costs are mentioned in the commands).
     - Typically you'll only be paying for the "Spot" price of instances which is a few times lower than usual.
@@ -188,7 +188,7 @@ make status ARGS='--name instance-c9gd'
 - Spot Instance creation defaults to the cheapest zone. `make up` lists the other prices too.
   - Both `make list-machines` and `make up` only consider Spot prices in zones that offer the instance type and have an available default subnet.
   - Pass e.g. `ARGS='--zone us-east-2b'` to `make up` to explicitly choose a zone.
-- If EC2 reports insufficient instance capacity, `make up` retries for up to 4 minutes.
+- If EC2 reports insufficient instance capacity, `make up` retries 1 more time, then fails the command.
 - See [EC2 Instance Types](https://aws.amazon.com/ec2/instance-types/) for all `--type` options that AWS offers.
 - `make up`, `make status` and `make extend` include the root disk and public IPv4 address in the estimated and maximum costs.
   - Surplus CPU credits, data transfer and alerts are excluded. See [Costs Overview](#costs-overview).
@@ -260,8 +260,8 @@ This removes the alerts, email subscription, budget, shared schedule group, sche
   - `make up` requires that the SNS topic has a confirmed subscription for `bootstrap.alerts_email` in `config.local.json` (i.e. you've confirmed the email AWS sends to you).
 - Each named session has its own instance and schedule group. All sessions share one alerts topic and monthly budget.
 - `make up` prints the instance type and approximate session costs before launching the instance.
-- Instances start with 1 to 30 hours lifetime, 1 by default.
-  - `make extend` can add more hours, capped at 30 hours remaining.
+- Instances start with a lifetime of 30 minutes to 30 hours, 1 hour by default.
+  - `make extend` can add more time, capped at 30 hours remaining.
 - The instance will try to power off and terminate itself at the deadline to stop the bills.
 - EventBridge Scheduler will also try to terminate the instance at the deadline.
   - If it fails, the setup will try to alert you via email (see below).
