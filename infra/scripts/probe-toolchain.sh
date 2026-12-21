@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Checks Clang and SwiftPM, then compiles and runs a small Swift program.
+# Exit code 42 tells Ansible a required tool is missing or isn't executable.
+
 set -Eeuo pipefail
 shopt -s failglob
 IFS=$'\n\t'

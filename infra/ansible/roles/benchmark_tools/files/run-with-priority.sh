@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Runs a command at real-time priority, leaving CPU 0 to the system when possible.
+# Set BENCHMARK_CPUS to choose the CPUs explicitly.
+
 set -Eeuo pipefail
 shopt -s failglob
 IFS=$'\n\t'

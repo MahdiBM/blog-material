@@ -2,6 +2,8 @@
 - name: Set up the mahdibm-materials benchmark instance
   hosts: benchmark
   gather_facts: false
+  vars:
+    setup_swiftly_home: /home/ubuntu/.local/share/swiftly
 
   pre_tasks:
     - name: Wait for the instance to accept connections
@@ -66,8 +68,6 @@
           - "--setenv=SWIFTLY_TOOLCHAINS_DIR={{ setup_swiftly_home }}/toolchains"
           - "{{ setup_swiftly_home }}/bin/swift"
           - --version
-      vars:
-        setup_swiftly_home: /home/ubuntu/.local/share/swiftly
       become: true
       register: setup_swift_warmup
       changed_when: false
@@ -78,7 +78,6 @@
         - bench_new_session
         - not bench_builder
         - bench_session_image.mode | default('') == 'ami'
-        - bench_additional_swift_toolchains | length == 0
         - ansible_run_tags | list == ['all']
         - ansible_skip_tags | length == 0
       tags: install_swift
@@ -95,6 +94,33 @@
     - name: Gather facts
       ansible.builtin.setup:
       tags: always
+
+    - name: Prefetch the Swift compiler files during warm-up
+      ansible.builtin.command:
+        argv:
+          - systemd-run
+          - --quiet
+          - --collect
+          - --unit=bench-swift-prefetch.service
+          - --service-type=exec
+          - --uid=ubuntu
+          - --working-directory=/
+          - --property=Requisite=bench-swift-warmup.service bench-deadline.timer
+          - --property=After=bench-swift-warmup.service bench-deadline.timer
+          - --property=TimeoutStartSec=5s
+          - --property=RuntimeMaxSec=20s
+          - --property=TimeoutStopSec=1s
+          - /usr/bin/prefetch-swift
+          - "{{ setup_swiftly_home }}/toolchains/{{ bench_swift_version }}"
+      become: true
+      register: setup_swift_prefetch
+      changed_when: false
+      failed_when: false
+      ignore_unreachable: true
+      when:
+        - setup_swift_warmup.rc | default(1) == 0
+        - bench_swift_version is string and bench_swift_version is match(install_swift__exact_version_pattern)
+      tags: install_swift
 
   roles:
     - role: prepare_machine

@@ -1,4 +1,13 @@
 ---
+- name: configure | Install the Swift compiler prefetch helper
+  community.general.write_binary_file:
+    path: /usr/bin/prefetch-swift
+    content: "{{ lookup('community.general.binary_file', role_path ~ '/files/prefetch-swift.sh') }}"
+    owner: root
+    group: root
+    mode: "u=rwx,g=rx,o=rx"
+  become: true
+
 - name: configure | Restore a missing Swiftly bash environment
   ansible.builtin.copy:
     dest: "{{ install_swift__swiftly_home_dir }}/env.sh"

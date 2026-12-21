@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Runs a batch of read-only AWS CLI commands in parallel for Ansible.
+# Takes named queries as JSON and returns each command's exit status, stdout and stderr.
+
 set -Eeuo pipefail
 shopt -s failglob
 IFS=$'\n\t'

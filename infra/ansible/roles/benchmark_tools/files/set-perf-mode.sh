@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Sets the CPU frequency governor, latency target and boost where supported.
+# 'performance' disables boost for more consistent timings. 'powersave' enables it.
+
 set -Eeuo pipefail
 shopt -s nullglob
 IFS=$'\n\t'

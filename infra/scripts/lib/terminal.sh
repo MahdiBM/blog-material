@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Checks whether to use color on a given file descriptor, honoring NO_COLOR.
+# Callers can check stdout and stderr separately when one is redirected.
+
 set -Eeuo pipefail
 shopt -s failglob
 IFS=$'\n\t'

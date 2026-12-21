@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Lists Linux EC2 instance types in the AWS profile's region, cheapest Spot price first.
+# Shows On-Demand prices alongside 30-day Spot interruption rates.
+
 set -Eeuo pipefail
 shopt -s failglob
 IFS=$'\n\t'

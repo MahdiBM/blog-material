@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Removes credentials, SSH host keys and logs before capturing the benchmark AMI.
+# First checks the EC2 builder's identity and aborts if a benchmark checkout is present.
+
 set -Eeuo pipefail
 shopt -s nullglob
 IFS=$'\n\t'

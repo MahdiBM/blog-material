@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Validates arguments and generates help for the selected Make target.
+# Separates project options from arguments passed to Ansible, Terraform or SSH.
+
 set -Eeuo pipefail
 shopt -s failglob
 IFS=$'\n\t'

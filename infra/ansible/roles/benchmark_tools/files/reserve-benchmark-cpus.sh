@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Confines system services to CPU 0 and user sessions to the other online CPUs.
+# Leaves CPU affinity unchanged if only CPU 0 is online.
+
 set -Eeuo pipefail
 shopt -s failglob
 IFS=$'\n\t'

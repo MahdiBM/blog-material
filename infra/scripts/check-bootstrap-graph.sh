@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Checks that Terraform applies the alerts topic policy last during bootstrap.
+# 'make up' and 'make extend' use the policy ID to tell whether bootstrap finished.
+
 set -Eeuo pipefail
 shopt -s failglob
 IFS=$'\n\t'

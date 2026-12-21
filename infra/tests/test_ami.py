@@ -621,6 +621,15 @@ class ImageTests(unittest.TestCase):
         prepare.write_text(prepare.read_text().replace("transparent_hugepage=never", "transparent_hugepage=madvise"))
         self.assertNotEqual(before[X86], ami.fingerprints(self.infra, X86))
 
+    def test_swift_prefetch_helper_changes_both_images_but_session_cleanup_does_not(self):
+        before = {arch: ami.fingerprints(self.infra, arch) for arch in SOURCES}
+        role = self.infra / "ansible/roles/install_swift"
+        (role / "tasks/stop-warmup.yml").write_text("[]\n")
+        self.assertEqual(before, {arch: ami.fingerprints(self.infra, arch) for arch in SOURCES})
+        (role / "files/prefetch-swift.sh").write_text("exit 0\n")
+        for arch in SOURCES:
+            self.assertNotEqual(before[arch]["hash"], ami.fingerprints(self.infra, arch)["hash"])
+
     def test_ubuntu_release_override_changes_canonical_parameters_and_both_fingerprints(self):
         defaults = json.loads((self.infra / "config.json").read_bytes())
         release = "24.04" if defaults["ubuntu_release"] != "24.04" else "26.04"

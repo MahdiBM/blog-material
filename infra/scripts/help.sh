@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Prints the command summary shown by 'make' and 'make help'.
+# Uses the AWS profile from the Makefile and the session limits from the option parser.
+
 set -Eeuo pipefail
 shopt -s failglob
 IFS=$'\n\t'

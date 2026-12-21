@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Takes a snapshot of the working tree for rsync, including uncommitted changes.
+# Uses a temporary Git index so the checkout's staged changes stay intact.
+
 set -Eeuo pipefail
 shopt -s failglob
 IFS=$'\n\t'
