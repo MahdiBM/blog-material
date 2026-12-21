@@ -155,9 +155,11 @@
           - "{{ pending_message if bench_pending_minutes > 0 else extension_message }}"
           - "{{ bench_cost_summary }}"
       vars:
-        pending_message: "Finishing the extension to {{ extend_new_deadline | bench_color('value') }}."
+        pending_message: >-
+          Will finish the interrupted extension to {{ extend_new_deadline | bench_color('value') }} without adding more time.
         extension_message: >-
-          Extending by {{ extend_minutes | bench_duration }}: deadline {{ bench_deadline_display }} -> {{ extend_new_deadline | bench_color('value') }},
+          Will extend the session by {{ extend_minutes | bench_duration }} ·
+          Deadline {{ bench_deadline_display }} -> {{ extend_new_deadline | bench_color('value') }} ·
           {{ extend_time_left_after | bench_color('limit') }} left afterwards
 
     - name: Verify SSH access before moving the AWS deadline

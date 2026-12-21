@@ -68,7 +68,7 @@
     - name: Show the snapshot
       ansible.builtin.debug:
         msg: >-
-          Syncing commit {{ snapshot_commit | bench_color('value') }}
+          Will sync commit {{ snapshot_commit | bench_color('value') }}
           {{ 'with uncommitted changes' | bench_color('value') if snapshot_dirty else 'with no local changes' }}
           (tree {{ sync_snapshot_metadata.tree }})
 

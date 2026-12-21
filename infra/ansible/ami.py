@@ -884,11 +884,11 @@ class Images:
                         resources += f" ({snapshot['Progress']})"
                 wait(0, cancel)
                 if progress is None:
-                    print(f"  Waiting for AWS to confirm image creation · {resources} · next check in {delay}s", flush=True)
+                    print(f"  Waiting for AWS to confirm image creation · {resources} · Will check again in {delay}s", flush=True)
                 elif snapshot and snapshot.get("Progress"):
                     progress(f"Creating snapshot · {snapshot['Progress']}")
                 else:
-                    progress(f"Waiting for AWS to confirm image creation · {resources} · next check in {delay}s")
+                    progress(f"Waiting for AWS to confirm image creation · {resources} · Will check again in {delay}s")
             wait(delay, cancel)
             image = self.find_candidate(entry)
             wait(0, cancel)

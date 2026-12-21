@@ -1214,10 +1214,10 @@ esac
             with self.subTest(leftovers=leftovers):
                 output, calls = self.run_launch(leftovers=leftovers)
                 self.assertEqual(calls.count("apply"), 2, output)
-                self.assertEqual(output.count("next launch attempt"), 1, output)
+                self.assertEqual(output.count("Will retry in"), 1, output)
                 self.assertIn(
                     "InsufficientInstanceCapacity · EC2 has no capacity for c9gd.medium in us-east-2a · "
-                    "next launch attempt 2 in 0s (4 min limit)",
+                    "Will retry in 0s (attempt 2, 4 min limit)",
                     output,
                 )
                 self.assertNotIn("192.0.2.1", output)
@@ -1252,7 +1252,7 @@ esac
     def test_launch_can_recover_on_the_next_attempt(self):
         output, calls = self.run_launch(later_error="", succeeds=True)
         self.assertEqual(calls.count("apply"), 2, output)
-        self.assertIn("next launch attempt 2 in 0s (4 min limit)", output)
+        self.assertIn("Will retry in 0s (attempt 2, 4 min limit)", output)
         self.assertIn("You're now being billed for it.", output)
         self.assertNotIn("Cleaning up the failed launch", output)
         self.assertTrue((self.root / "session").exists())
@@ -1264,7 +1264,7 @@ esac
         notices = [json.loads(line[len(marker):]) for line in output.splitlines() if line.startswith(marker)]
         self.assertEqual(calls.count("apply"), 2, output)
         self.assertEqual(len(notices), 2, output)
-        self.assertIn("next launch attempt 2", notices[0])
+        self.assertIn("Will retry in 0s (attempt 2, 4 min limit)", notices[0])
         self.assertIn("You're now being billed for it.", notices[1])
 
     def test_builder_launch_reports_quota_before_retry_advice(self):
@@ -1281,7 +1281,7 @@ esac
         output, calls = self.run_launch(up_capacity_deadline=0)
         self.assertEqual(calls.count("apply"), 1, output)
         self.assertIn("Server.InsufficientInstanceCapacity", output)
-        self.assertNotIn("next launch attempt", output)
+        self.assertNotIn("Will retry in", output)
         self.assertIn("Launch attempt 1 failed. No time to retry within the 4 min limit.", output)
         self.assertNotIn("Reached the limit of 2 launch attempts.", output)
         self.assertLess(output.index("Terraform allows up to 3 attempts per EC2 request."), output.index("exceeded maximum number of attempts, 3"))
@@ -1292,7 +1292,7 @@ esac
         output, calls = self.run_launch(apply_error=error)
         self.assertEqual(calls.count("apply"), 1, output)
         self.assertIn(error, output)
-        self.assertNotIn("next launch attempt", output)
+        self.assertNotIn("Will retry in", output)
         self.assertIn("Verified that no session resources remain", output)
 
     def test_launch_plan_failure_reports_stderr_without_retrying(self):
@@ -1319,7 +1319,7 @@ esac
     def test_launch_stops_when_a_retry_fails_with_a_different_error(self):
         output, calls = self.run_launch(later_error="Error: UnauthorizedOperation")
         self.assertEqual(calls.count("apply"), 2, output)
-        self.assertIn("next launch attempt 2 in 0s (4 min limit)", output)
+        self.assertIn("Will retry in 0s (attempt 2, 4 min limit)", output)
         self.assertIn("Error: UnauthorizedOperation", output)
         self.assertNotIn("Terraform allows up to 3 attempts per EC2 request.", output)
         self.assertNotIn("make up ARGS=", output)
@@ -1333,7 +1333,18 @@ esac
             with self.subTest(limit=limit):
                 self.responses["get-service-quota"] = str(limit)
                 output = self.run_playbook("playbooks/check-quota.yml", succeeds=True)
+                self.assertEqual(output.count(f"To request {expected} vCPUs, run\n"), 2, output)
                 self.assertEqual(output.count(f"--desired-value {expected} "), 2, output)
+
+    def test_quota_suggestions_require_a_manual_check_when_history_is_unavailable(self):
+        self.responses.update({
+            "get-service-quota": "5",
+            "get-role": "role",
+            "list-requested-service-quota-change-history-by-quota": {"error": "AccessDenied"},
+        })
+        output = self.run_playbook("playbooks/check-quota.yml", succeeds=True)
+        warning = "To request 96 vCPUs, run this command only if AWS Service Quotas shows no pending request."
+        self.assertEqual(output.count(warning), 2, output)
 
     def test_quota_suggestions_use_open_requests_for_each_market(self):
         self.responses.update({
@@ -1361,12 +1372,13 @@ esac
         self.assertIn("This project uses 2 vCPUs", output)
         self.assertIn("This project uses 0 vCPUs", output)
         self.assertIn("Standard Spot Instance quota is zero", output)
-        self.assertIn("request for 96 vCPUs. After approval, request 192", output)
-        self.assertIn("request for 192 vCPUs. After approval, request 384", output)
+        self.assertRegex(output, r"request for 96 vCPUs\.\s+To request 192 vCPUs, run this command after approval\.")
+        self.assertRegex(output, r"request for 192 vCPUs\.\s+To request 384 vCPUs, run this command after approval\.")
         self.assertIn("--quota-code L-34B43A08 --desired-value 192 ", output)
         self.assertIn("--quota-code L-1216C47A --desired-value 384 ", output)
         advice = output.index("Skip the On-Demand quota increase if you only plan to use Spot Instances.")
-        self.assertLess(output.index("On-Demand Instances (384 vCPUs)"), advice)
+        self.assertLess(output.index("On-Demand Instances\n", output.index("IF THESE LIMITS ARE TOO LOW")), advice)
+        self.assertLess(advice, output.index("To request 384 vCPUs"))
         self.assertLess(advice, output.index("--quota-code L-1216C47A"))
 
     def run_prepare(self, topic, *, succeeds, role="role", billing=None):
@@ -1385,6 +1397,7 @@ esac
             succeeds=True, role={"error": "NoSuchEntity"},
         )
         self.assertIn("These quotas don't cover the few non-Standard groups such as X and U.", output)
+        self.assertIn("To create the SNS topic with both cost allocation tags, run", output)
         self.assertIn(
             "make aws ARGS='sns create-topic --name mahdibm-materials-alerts --tags "
             "Key=Project,Value=mahdibm-materials Key=ManagedBy,Value=terraform "
@@ -1394,6 +1407,7 @@ esac
         )
         self.assertEqual(output.count("--desired-value 96 "), 2, output)
         self.assertIn("We recommend Spot Instances for these benchmarks because they usually cost less.", output)
+        self.assertIn("To create AWSServiceRoleForEC2Spot, run this command once.", output)
         self.assertIn("iam create-service-linked-role --aws-service-name spot.amazonaws.com", output)
         self.assertNotRegex(output, r"(?i)\boptional\b|let `make bootstrap`")
         headings = (
@@ -1425,6 +1439,7 @@ esac
         )
         self.assertEqual(output.count("── COST ALLOCATION TAGS"), 1, output)
         self.assertIn("mahdibm-materials-costs · Active. No action needed.", output)
+        self.assertIn("To add the session cost tag to the existing SNS topic, run", output)
         self.assertIn(
             "make aws ARGS='sns tag-resource --resource-arn arn:aws:sns:us-east-2:123456789012:mahdibm-materials-alerts "
             "--tags Key=mahdibm-materials-session-costs,Value=bootstrap --region us-east-2'",

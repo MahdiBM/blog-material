@@ -361,7 +361,7 @@
                   - bench_spot_role.rc == 0
                 fail_msg: |-
                   This account is missing {{ bench_spot_service_linked_role }}.
-                  To launch Spot Instances, create the service-linked role once with this command.
+                  To create the service-linked role for Spot Instances, run this command once.
                     {{ bench_create_spot_role | bench_color('command') }}
                   Once the role is ready, you can retry `{{ 'up' | bench_command }}`.
                   To launch an On-Demand Instance, run `{{ 'up' | bench_command(market='on-demand') }}`.
@@ -434,10 +434,12 @@
         - name: Show the price before creating anything
           ansible.builtin.debug:
             msg:
-              - "Session `{{ bench_session_name }}` · {{ up_instance_type | bench_color('value') }} · {{ up_vcpus }} vCPUs · {{ up_architecture }}"
+              - >-
+                Will launch a new instance for session `{{ bench_session_name }}` ·
+                {{ up_instance_type | bench_color('value') }} · {{ up_vcpus }} vCPUs · {{ up_architecture }}
               - "{{ bench_cost_summary }}"
               - "{{ bench_image_line }}"
-              - "SSH allowed from: {{ up_ssh_ip | default('self-ip', true) | bench_ssh_ranges }}"
+              - "Will allow SSH from {{ 'your public IPv4 address' | bench_color('value') if up_self_ip else up_ssh_ip | bench_ssh_ranges }}"
           vars:
             bench_session_image: "{{ up_image }}"
 
@@ -602,6 +604,6 @@
             ({{ bench_session_outputs.market | title }} Instance) at {{ bench_session_outputs.public_ip | bench_color('value') }}
           - "{{ bench_hardware_line }}"
           - "{{ bench_image_line }}"
-          - "Connect: `{{ 'ssh' | bench_command }}`"
+          - "To connect, run `{{ 'ssh' | bench_command }}`."
           - "Deadline: {{ bench_deadline_display | bench_color('value') }}, {{ bench_time_left | bench_color('limit') }} left"
           - "{{ bench_cost_summary }}"

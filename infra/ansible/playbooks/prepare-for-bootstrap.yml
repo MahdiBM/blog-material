@@ -70,11 +70,11 @@
           ansible.builtin.debug:
             msg: |-
               {% if bench_bootstrap_topic.rc != 0 %}
-              Create the SNS topic with both cost allocation tags.
+              To create the SNS topic with both cost allocation tags, run
                 {{ prepare_create_topic | bench_color('command') }}
               AWS Billing can take up to 24 hours to find {{ prepare_missing_tags | join(', ') }}.
               {% elif bench_bootstrap_session_tag not in bench_bootstrap_existing_tags and bench_session_tag_key in prepare_missing_tags %}
-              Add the session cost tag to the existing SNS topic.
+              To add the session cost tag to the existing SNS topic, run
                 {{ prepare_tag_topic | bench_color('command') }}
               AWS Billing can take up to 24 hours to find {{ bench_session_tag_key }}.
               {% else %}

@@ -768,7 +768,7 @@ class ImageTests(unittest.TestCase):
             self.images.capture(X86, plan, BUILD_ID, INSTANCE_ID)
         pending = self.images.plan()["pending"][X86]
         progress.assert_called_once_with(
-            f"  Waiting for AWS to confirm image creation · {pending['image_id']} · {pending['snapshot_id']} (100%) · next check in 60s",
+            f"  Waiting for AWS to confirm image creation · {pending['image_id']} · {pending['snapshot_id']} (100%) · Will check again in 60s",
             flush=True,
         )
         self.owned_images[pending["image_id"]]["State"] = "available"

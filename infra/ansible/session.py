@@ -510,7 +510,8 @@ def build_image(images, plan, build, ssh_ip, log):
     try:
         if log.cancel.is_set():
             raise KeyboardInterrupt
-        log.progress(f"Launching {build['instance_type']} and setting up Swift…")
+        instance = bench_color(build["instance_type"], "value")
+        log.progress(f"{bench_color('Launching', 'progress')} {instance} and setting up Swift…")
         playbook("up", [], name, log=log, bench_options=options, bench_builder=True, bench_build=build,
                  bench_root_volume_size_gib=plan["root_volume_size_gib"], interactive=False)
         record = session_record(name)
@@ -566,12 +567,12 @@ def announce_builders(logs):
     architectures = " and ".join(bench_color(arch, architecture_color(arch)) for arch in logs)
     if len(logs) == 1:
         print(f"{building} the {architectures} AMI...")
-        print("You can follow the builder’s output in another terminal:")
+        print("To follow the builder’s output, run this command in another terminal.")
     else:
         print(f"{building} {architectures} AMIs in parallel...")
-        print("You can follow each builder’s output in another terminal:")
+        print("To follow both builders, run these commands in separate terminals.")
     for log in logs.values():
-        command = f"tail -F -n10 {shlex.quote(str(log.path))}"
+        command = f"tail -F -n30 {shlex.quote(str(log.path))}"
         print(f"  {bench_color(command, 'command')}")
     print(flush=True)
 
@@ -719,7 +720,7 @@ def confirm_recovery(context, pending, operation, *, destroy):
         action = "clear the interrupted build record"
     elif pending.get("discard_reason"):
         prompt.append(pending["discard_reason"])
-        prompt.append("This step leaves published AMIs and their snapshots untouched.")
+        prompt.append("Recovery will leave published AMIs and their snapshots untouched.")
         action = f"discard only the resources for build {build_id}"
         discard = pending
     elif not destroy and pending["phase"] != "discarding":
@@ -804,9 +805,15 @@ def reconcile_images(context, automatic, ssh_ip, *, destroy=False):
     if not plan["build"] and not plan["delete"]:
         return
     if destroy:
-        print("AMI and snapshot deletion comes first. Cancelling the later Terraform step cannot restore them.", flush=True)
+        print("The AMIs and snapshots will be deleted before Terraform removes the shared resources. "
+              "Cancelling Terraform won't restore them.", flush=True)
     if not automatic:
-        maintenance.confirm("Press Enter to approve the AMI changes and any IP lookup shown above. Press Ctrl+C to cancel.")
+        action = "approve the AMI changes"
+        if not plan["build"]:
+            action = "remove the selected AMIs and their snapshots"
+        elif ssh_ip == "self-ip":
+            action += " and the public IPv4 lookup"
+        maintenance.confirm(f"Press Enter to {action}. Press Ctrl+C to cancel.")
     current = plan
     if plan["build"]:
         prepare("session-init")
@@ -884,10 +891,10 @@ def confirm_down_all(names):
         )
     sessions = "\n".join(f"  {stderr_text(name, 'blue')}" for name in names)
     prompt = (
-        "Machines selected for cleanup\n"
+        "Benchmark sessions selected for cleanup\n"
         f"{sessions}\n\n"
-        "To remove one machine, press Ctrl+C and run `make down ARGS='--name <name>'`.\n"
-        "Press Enter to remove all listed machines."
+        "To remove one session, press Ctrl+C and run `make down ARGS='--name <name>'`.\n"
+        "Press Enter to confirm cleanup of all listed sessions or Ctrl+C to cancel."
     )
     print(stderr_text(prompt), file=sys.stderr, flush=True)
     if sys.stdin.readline() != "\n":

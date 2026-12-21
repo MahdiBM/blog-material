@@ -112,7 +112,7 @@ class ExtendTests(unittest.TestCase):
         self.assertIn("Session already extended. No more time added.", output)
         self.assertIn("c9gd.medium · AWS Graviton5 · arm64 · 1 vCPU · 2 GiB RAM · PMU:", output)
         self.assertIn("TOTAL SESSION COST · 3 h", output)
-        self.assertNotIn("Added 1 h", output)
+        self.assertNotIn("Extension (1 h)", output)
         self.assertEqual(json.loads(self.saved.read_text()), {"hours": 3, "ssh_cidrs": ["192.0.2.1/32"]})
         self.assertFalse(self.marker.exists())
 
@@ -123,16 +123,16 @@ class ExtendTests(unittest.TestCase):
 
     def test_new_and_earlier_interrupted_extensions_still_prepare_the_target(self):
         for aws, marker, message in (
-            ({"minutes": 120}, None, "Extending by 1 h"),
-            ({"minutes": 120}, {"minutes": 180}, "Extending by 1 h"),
-            ({"minutes": 180}, {"minutes": 180}, "Finishing the extension"),
+            ({"minutes": 120}, None, "Will extend the session by 1 h"),
+            ({"minutes": 120}, {"minutes": 180}, "Will extend the session by 1 h"),
+            ({"minutes": 180}, {"minutes": 180}, r"Will finish the interrupted extension to .+ without adding more time\."),
         ):
             with self.subTest(aws=aws, marker=marker):
                 output = self.run_extend(saved={"minutes": 120}, aws=aws, marker=marker, succeed=False)
-                self.assertIn(message, output)
+                self.assertRegex(output, message)
                 self.assertIn("TOTAL SESSION COST · 3 h", output)
                 self.assertRegex(output, r"Estimated\s+\$0\.1500\s+\$0\.0215\s+\$0\.1715")
-                self.assertRegex(output, r"Added 1 h\s+Estimated \$0\.0572 · Maximum \$0\.0572")
+                self.assertIn("Extension (1 h) · Estimated $0.0572 · Maximum $0.0572 (included above)", output)
                 self.assertIn("Could not reach the instance", output)
 
     def test_extension_prices_the_recorded_disk_when_legacy_outputs_lack_size_and_rates(self):
@@ -146,12 +146,15 @@ class ExtendTests(unittest.TestCase):
         self.assertIn("at least 20 minutes", output)
 
     def test_minimum_extension_can_resume_on_a_legacy_session(self):
-        for aws, message in (({"hours": 2}, "Extending by 20 min"), ({"minutes": 140}, "Finishing the extension")):
+        for aws, message in (
+            ({"hours": 2}, "Will extend the session by 20 min"),
+            ({"minutes": 140}, r"Will finish the interrupted extension to .+ without adding more time\."),
+        ):
             with self.subTest(aws=aws):
                 output = self.run_extend(saved={"hours": 2}, aws=aws, additional_hours="0.33", succeed=False)
-                self.assertIn(message, output)
+                self.assertRegex(output, message)
                 self.assertIn("TOTAL SESSION COST · 2 h 20 min", output)
-                self.assertIn("Added 20 min", output)
+                self.assertIn("Extension (20 min) · Estimated", output)
                 self.assertIn("Could not reach the instance", output)
 
     def test_extension_near_the_cap_suggests_waiting_for_the_minimum(self):

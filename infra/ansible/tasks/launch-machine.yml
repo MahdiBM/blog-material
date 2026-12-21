@@ -45,8 +45,8 @@
           {%- set result = ansible_callback_diy.result.output -%}
           {%- set notice %}  {{ 'InsufficientInstanceCapacity' | bench_color('warning') }} ·
           EC2 has no capacity for {{ up_launch_target }} ·
-          next launch attempt {{ result.attempts }} in {{ up_capacity_delay }}s
-          ({{ up_capacity_minutes }} min limit){%- endset -%}{{ notice | bench_live_message(bench_builder) }}
+          Will retry in {{ up_capacity_delay }}s
+          (attempt {{ result.attempts }}, {{ up_capacity_minutes }} min limit){%- endset -%}{{ notice | bench_live_message(bench_builder) }}
         ansible_callback_diy_runner_on_failed_msg: ""
   rescue:
     - name: launch-machine | Report why capacity retries stopped

@@ -414,9 +414,9 @@ class SessionTests(unittest.TestCase):
         ):
             session.run("down", [])
         prompt = stderr.getvalue()
-        self.assertEqual(prompt.partition("\n\n")[0].splitlines(), ["Machines selected for cleanup", "  arm", "  zen"])
+        self.assertEqual(prompt.partition("\n\n")[0].splitlines(), ["Benchmark sessions selected for cleanup", "  arm", "  zen"])
         self.assertIn("make down ARGS='--name <name>'", prompt)
-        self.assertIn("Press Enter", prompt)
+        self.assertIn("Press Enter to confirm cleanup of all listed sessions or Ctrl+C to cancel.", prompt)
         self.assertEqual(session.session_names(), [])
 
     @patch.dict("os.environ", {"TERM": "xterm-256color", "NO_COLOR": "", "PYTHON_COLORS": ""})
@@ -429,7 +429,7 @@ class SessionTests(unittest.TestCase):
         ):
             session.confirm_down_all(["arm", "zen"])
         self.assertEqual(stderr.getvalue().partition("\n\n")[0].splitlines(), [
-            "Machines selected for cleanup", "  \033[1;34marm\033[0m", "  \033[1;34mzen\033[0m",
+            "Benchmark sessions selected for cleanup", "  \033[1;34marm\033[0m", "  \033[1;34mzen\033[0m",
         ])
 
     def test_bare_down_cancels_on_text_whitespace_or_eof(self):

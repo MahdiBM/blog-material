@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import selectors
 import shlex
 import signal
@@ -11,10 +12,10 @@ from pathlib import Path
 
 if __package__:
     from .playbooks.filter_plugins.machines import architecture_color
-    from .playbooks.filter_plugins.terminal import bench_color
+    from .playbooks.filter_plugins.terminal import bench_color, bench_palette
 else:
     from playbooks.filter_plugins.machines import architecture_color
-    from playbooks.filter_plugins.terminal import bench_color
+    from playbooks.filter_plugins.terminal import bench_color, bench_palette
 
 
 PROGRESS_MARKER = b"@@builder-progress@@"
@@ -80,6 +81,7 @@ class BuilderLog:
     def _write(self, data):
         if self._log_failed:
             return
+        data = re.sub(rb"\033\[[0-9;]*m", b"", data)
         try:
             if self._file.write(data) != len(data):
                 raise OSError("The log write was incomplete.")
@@ -135,6 +137,9 @@ class BuilderLog:
             line = pending + line
             if PROGRESS_MARKER.startswith(line) or line.startswith(PROGRESS_MARKER):
                 return line
+        if partial := re.search(rb"\033(?:\[[0-9;]*)?\Z", line):
+            self._write(line[:partial.start()])
+            return partial[0]
         self._write(line)
         return None
 
@@ -193,7 +198,7 @@ class BuilderLog:
             if setup and self.cancel.is_set():
                 raise KeyboardInterrupt
             child_env = dict(env, PYTHONUNBUFFERED="1", BENCH_BUILDER_PROGRESS=PROGRESS_MARKER.decode(),
-                             ANSIBLE_DEBUG="0", TF_LOG="OFF")
+                             ANSIBLE_FORCE_COLOR="1" if bench_palette(None) else "0", ANSIBLE_DEBUG="0", TF_LOG="OFF")
             launch = command if self.on_start is None else ["/bin/sh", "-c", 'read -r ready && exec "$@"', "builder", *command]
             process = subprocess.Popen(
                 launch, cwd=cwd, env=child_env, stdin=subprocess.DEVNULL if self.on_start is None else subprocess.PIPE,

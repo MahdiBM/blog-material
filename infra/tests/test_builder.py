@@ -79,18 +79,49 @@ print(marker[4:] + notice)
         self.assertNotIn("Preparing the AMI", x86.path.read_text())
         self.assertIn("  arm64   Preparing the AMI…", arm.path.read_text())
 
-    def test_progress_and_billing_color_only_the_aligned_architecture_label(self):
-        program = "import os; print(os.environ['BENCH_BUILDER_PROGRESS'] + '\"Billing started.\"')"
-        palette = {"purple": "35", "cyan": "36"}
-        with patch.object(terminal, "PALETTE", palette):
-            for arch, color in (("x86_64", "purple"), ("arm64", "cyan")):
-                with self.subTest(arch=arch), BuilderLog(arch, self.cancel) as log:
-                    log.progress("Setting up Swift…")
-                    log.run([sys.executable, "-c", program], env=os.environ, step="Setup", setup=True)
-                    label = f"\033[1;{palette[color]}m{arch:<6}\033[0m"
-                    self.assertEqual(self.terminal.getvalue().splitlines()[-2:],
-                                     [f"  {label}  Setting up Swift…", f"  {label}  Billing started."])
-                    self.assertEqual(log.path.read_text(), f"  {arch:<6}  Setting up Swift…\n\nSetup\nBilling started.\n")
+    @patch.dict("os.environ", TERM="xterm-256color", NO_COLOR="", COLORTERM="truecolor", COLORFGBG="15;0",
+                ANSIBLE_FORCE_COLOR="0", ANSIBLE_NOCOLOR="0")
+    def test_progress_and_billing_keep_terminal_colors_and_plain_logs(self):
+        program = """
+from infra.ansible.playbooks.filter_plugins.terminal import bench_color, bench_live_message
+
+started = bench_color('12:00 UTC', 'value')
+billing = bench_color("You're now being billed for it.", 'warning')
+print(bench_live_message(f'── {started} ── The instance is up. {billing} ──'))
+print(bench_color('Setup details.', 'value'))
+"""
+        os.environ.pop("MACHINES_COLOR", None)
+        for arch, color, enabled in (("x86_64", "purple", True), ("arm64", "cyan", True), ("arm64", "cyan", False)):
+            with (
+                self.subTest(arch=arch, enabled=enabled),
+                patch.object(terminal, "PALETTE", terminal.bench_palette(enabled, "dark")),
+                BuilderLog(arch, self.cancel) as log,
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                progress = terminal.bench_color("Setting up Swift…", "progress")
+                log.progress(progress)
+                log.run([sys.executable, "-B", "-c", program], env=os.environ, cwd=Path(__file__).resolve().parents[2],
+                        step="Setup", setup=True)
+                label = terminal.bench_color(f"{arch:<6}", color)
+                started = terminal.bench_color("12:00 UTC", "value")
+                billing = terminal.bench_color("You're now being billed for it.", "warning")
+                self.assertEqual(output.getvalue().splitlines(), [
+                    f"  {label}  {progress}",
+                    f"  {label}  ── {started} ── The instance is up. {billing} ──",
+                ])
+                self.assertEqual(
+                    log.path.read_text(),
+                    f"  {arch:<6}  Setting up Swift…\n\nSetup\n"
+                    "── 12:00 UTC ── The instance is up. You're now being billed for it. ──\nSetup details.\n",
+                )
+
+    def test_log_stays_plain_when_a_color_sequence_spans_reads(self):
+        line = b"  \033[1;38;2;74;217;104mCreating\033[0m the instance\n"
+        with BuilderLog("arm64", self.cancel) as log:
+            pending = b""
+            for byte in line:
+                pending = log._output_chunk(bytes([byte]), pending)
+        self.assertEqual(log.path.read_bytes(), b"  Creating the instance\n")
 
     def test_failures_show_only_the_current_step_and_keep_original_error(self):
         secret = "unused-command-argument"

@@ -180,19 +180,32 @@ class MaintenanceTests(unittest.TestCase):
         current = plan("arm64", active={"x86_64": "ami-keep", "arm64": "ami-old"}, delete=["ami-old"])
         current["reasons"] = ["arm64 · The arm64 setup inputs changed (roles/benchmark_tools/tasks/install.yml)."]
         current["snapshots"] = ["snap-old"]
-        rates = {**RATES, "disk_hourly_usd": "0.0017"}
         ranges = "192.0.2.1/32,::/0"
-        maintenance.preview(CONTEXT, current, rates, ranges)
+        clock = self.enterContext(patch.object(maintenance, "datetime"))
+        clock.now.return_value = session.datetime(2026, 12, 19, tzinfo=session.UTC)
+        maintenance.preview(CONTEXT, current, RATES, ranges)
         palette = terminal.bench_palette(True, "dark")
         with patch.object(terminal, "PALETTE", palette), redirect_stdout(io.StringIO()) as colored:
-            maintenance.preview(CONTEXT, current, rates, ranges)
+            maintenance.preview(CONTEXT, current, RATES, ranges)
             output = colored.getvalue()
             self.assertTrue(output.startswith(terminal.bench_heading("BENCHMARK AMIs · 123456789012 · us-east-2")))
             self.assertIn(terminal.bench_color("arm64", "cyan") + " · The arm64 setup inputs changed", output)
-        self.assertEqual(re.sub(r"\033\[[0-9;]+m", "", output), self.out.getvalue())
+        plain = self.out.getvalue()
+        self.assertEqual(re.sub(r"\033\[[0-9;]+m", "", output), plain)
+        lines = plain.splitlines()
+        self.assertIn("  Will keep the x86_64 AMI (ami-keep).", lines)
+        self.assertIn("  Will replace the arm64 AMI (ami-old).", lines)
+        self.assertIn("  Will remove ami-old and the associated project snapshots once all builds succeed.", lines)
+        self.assertIn("  Will build the arm64 AMI from ami-b on c7g.large · 16 GiB · $0.0790/h", lines)
+        self.assertIn(f"  Builder SSH · Will allow connections from {ranges}", lines)
+        self.assertIn("  Build cost · Estimated ~$0.0070 · Max ~$0.0791", lines)
+        self.assertNotIn("Per builder ·", plain)
+        self.assertNotIn("one-hour deadline", plain)
+        self.assertNotIn("Retries, longer waits", plain)
         for role, text in (
-            ("purple", "x86_64"), ("success", "keep"), ("warning", "replace"), ("error", "Remove"),
+            ("purple", "x86_64"), ("success", "Will keep"), ("warning", "Will replace"), ("error", "Will remove"),
             ("value", "ami-old"), ("value", "snap-old"), ("value", "c7g.large"), ("price", "$0.0790/h"),
+            ("price", "~$0.0070"), ("limit", "~$0.0791"),
             ("price", "~$1.1000/month"), ("limit", "~$1.6000/month"),
             ("value", "192.0.2.1/32"), ("error", "::/0"), ("warning", "WARNING:"),
         ):
@@ -214,14 +227,33 @@ class MaintenanceTests(unittest.TestCase):
             self.assertIn(f"{building} {x86} and {arm} AMIs in parallel...", output)
             self.assertIn(f"{building} the {arm} AMI...", output)
             for log in logs.values():
-                command = f"tail -F -n10 {shlex.quote(str(log.path))}"
+                command = f"tail -F -n30 {shlex.quote(str(log.path))}"
                 self.assertIn("  " + terminal.bench_color(command, "command"), output.splitlines())
 
+    def test_confirmation_only_mentions_a_public_ip_lookup_when_planned(self):
+        for current, ssh_ip, action in (
+            (plan("arm64"), "self-ip", "approve the AMI changes and the public IPv4 lookup"),
+            (plan("arm64"), "192.0.2.1/32", "approve the AMI changes"),
+            (plan(delete=["ami-old"]), "self-ip", "remove the selected AMIs and their snapshots"),
+        ):
+            self.images.plan.return_value = current
+            with (
+                self.subTest(action=action),
+                patch("sys.stdin", io.StringIO("no\n")) as stdin,
+                patch.object(stdin, "isatty", return_value=True),
+                self.assertRaisesRegex(maintenance.MaintenanceError, "cancelled"),
+            ):
+                session.reconcile_images(CONTEXT, False, ssh_ip)
+            self.assertEqual(self.err.getvalue().splitlines()[-1], f"Press Enter to {action}. Press Ctrl+C to cancel.")
+
     def test_deletion_requires_consent_even_when_no_builder_runs(self):
-        retiring = plan(destroy=True, delete=["ami-old"])
+        retiring = plan(destroy=True, active={"x86_64": "ami-old"}, delete=["ami-old"])
         self.images.plan.return_value = retiring
         with patch("sys.stdin", io.StringIO("")), self.assertRaisesRegex(maintenance.MaintenanceError, "terminal"):
             session.reconcile_images(CONTEXT, False, None, destroy=True)
+        self.assertIn("  Will remove the x86_64 AMI (ami-old).", self.out.getvalue().splitlines())
+        self.assertIn("  Will remove ami-old and the associated project snapshots.", self.out.getvalue().splitlines())
+        self.assertIn("The AMIs and snapshots will be deleted before Terraform removes the shared resources.", self.out.getvalue())
         self.images.retire.assert_not_called()
         self.play.reset_mock()
         session.reconcile_images(CONTEXT, True, None, destroy=True)
@@ -268,6 +300,17 @@ class MaintenanceTests(unittest.TestCase):
         self.images.capture.side_effect = create
         self.images.publish.side_effect = verify
 
+    @patch.dict("os.environ", {"TERM": "xterm-256color", "NO_COLOR": ""})
+    def test_builder_launch_colors_the_action_and_instance_type(self):
+        self.simulate_builders()
+        with patch.object(terminal, "PALETTE", terminal.bench_palette(True, "dark")):
+            session.build_images(self.images, CONTEXT, plan(*ATTEMPTS), RATES["builders"], "self-ip")
+            launching = terminal.bench_color("Launching", "progress")
+            for arch, color in (("x86_64", "purple"), ("arm64", "cyan")):
+                label = terminal.bench_color(f"{arch:<6}", color)
+                instance = terminal.bench_color(RATES["builders"][arch]["instance_type"], "value")
+                self.assertIn(f"  {label}  {launching} {instance} and setting up Swift…", self.out.getvalue().splitlines())
+
     def test_setups_and_captures_overlap_and_retirement_waits_for_both_publications(self):
         initial = plan("x86_64", "arm64", active={"x86_64": "ami-old"}, delete=["ami-old"])
         retiring = plan(active={"x86_64": "ami-x86_64", "arm64": "ami-arm64"}, delete=["ami-old"])
@@ -278,7 +321,7 @@ class MaintenanceTests(unittest.TestCase):
         final["retained_snapshot_bytes"] = {"x86_64": 7 * 1024**3, "arm64": 6 * 1024**3}
         self.images.retire.return_value = final
         setup, capture = threading.Barrier(2, timeout=5), threading.Barrier(2, timeout=5)
-        prefix = "Building x86_64 and arm64 AMIs in parallel...\nYou can follow each builder’s output in another terminal:\n"
+        prefix = "Building x86_64 and arm64 AMIs in parallel...\nTo follow both builders, run these commands in separate terminals.\n"
 
         def launched(arch, log):
             self.assertIn(prefix, self.out.getvalue())
@@ -289,7 +332,8 @@ class MaintenanceTests(unittest.TestCase):
                                publish=lambda arch: self.images.retire.assert_not_called())
         folder = session.INFRA / "with spaces"
         folder.mkdir()
-        with patch.object(tempfile, "tempdir", str(folder)):
+        with patch.object(tempfile, "tempdir", str(folder)), patch.object(maintenance, "datetime", wraps=session.datetime) as clock:
+            clock.now.return_value = session.datetime(2026, 12, 19, tzinfo=session.UTC)
             session.reconcile_images(CONTEXT, True, "192.0.2.1/32")
         self.assertEqual(self.images.begin.call_count, 1)
         self.assertEqual({item.args[0] for item in self.images.publish.call_args_list}, set(ATTEMPTS))
@@ -300,17 +344,17 @@ class MaintenanceTests(unittest.TestCase):
         lines = output.split(prefix)[1].splitlines()
         for line, arch in zip(lines[:2], ATTEMPTS, strict=True):
             *command, path = shlex.split(line)
-            self.assertEqual(command, ["tail", "-F", "-n10"])
+            self.assertEqual(command, ["tail", "-F", "-n30"])
             self.assertEqual(Path(path).parent, folder)
             self.assertTrue(Path(path).name.startswith(f"ami-{arch}-"))
             self.assertIn(f"AMI ready · ami-{arch} · snapshot snap-{arch}", Path(path).read_text())
-        self.assertIn("~5 min running and ~13 min stopped", output)
+        self.assertIn("  Build cost · Estimated ~$0.0153 · Max ~$0.1750", output.splitlines())
         self.assertIn("~$1.1000/month for 22 GiB estimated", output)
         self.assertNotIn("checkip", output)
         self.rates.assert_called_once()
         summary = output.rsplit("AMI ready ·", 1)[1]
-        self.assertIn("arm64 · ami-arm64 · keep", summary)
-        self.assertIn("x86_64 · ami-x86_64 · keep", summary)
+        self.assertIn("arm64 · ami-arm64 · ready", summary)
+        self.assertIn("x86_64 · ami-x86_64 · ready", summary)
         self.assertIn("Current root snapshots · snap-arm64, snap-x86_64", summary)
         self.assertIn("~$0.6500/month for 13.00 GiB measured", summary)
         self.assertNotIn("$0 build cost", summary)
@@ -345,7 +389,8 @@ class MaintenanceTests(unittest.TestCase):
                 self.assertEqual(list(self.images.begin.call_args.args[1]), [slow])
                 self.assertEqual(self.images.publish.call_args.args[0], slow)
                 self.images.retire.assert_called_once()
-                self.assertIn(f"Building the {slow} AMI...\nYou can follow the builder’s output in another terminal:", self.out.getvalue())
+                self.assertIn(f"Building the {slow} AMI...\nTo follow the builder’s output, run this command in another terminal.",
+                              self.out.getvalue())
 
     def test_simultaneous_capture_failures_preserve_each_unconfirmed_attempt(self):
         both = threading.Barrier(2, timeout=5)
@@ -462,7 +507,7 @@ class MaintenanceTests(unittest.TestCase):
         with patch.object(maintenance, "datetime") as clock:
             clock.now.return_value = session.datetime(2026, 12, 19, tzinfo=session.UTC)
             maintenance.preview(CONTEXT, current, rates, "self-ip")
-        self.assertIn("Estimated build cost · ~$0.0072", self.out.getvalue())
+        self.assertIn("  Build cost · Estimated ~$0.0072 · Max ~$0.0799", self.out.getvalue().splitlines())
         self.assertIn("~$1.3236/month for 11.06 GiB measured + 11 GiB estimated", self.out.getvalue())
 
     def builder_record(self, name=BUILDER):
@@ -988,6 +1033,7 @@ assert sys.stdin.read() == ""
         for value in (ATTEMPT, "ami-new", "snap-new"):
             self.assertIn(value, self.out.getvalue())
         self.assertIn("The source AMI changed.", self.err.getvalue())
+        self.assertIn("Recovery will leave published AMIs and their snapshots untouched.", self.err.getvalue())
         self.assertIn(f"Type 0 to discard only the resources for build {ATTEMPT}", self.err.getvalue())
         self.assertNotIn("Type 1", self.err.getvalue())
         self.images.plan.side_effect = [preview, plan("x86_64")]
@@ -998,7 +1044,7 @@ assert sys.stdin.read() == ""
         ):
             session.reconcile_images(CONTEXT, False, "self-ip")
         self.images.recover.assert_called_once_with(ATTEMPT, discard=pending)
-        self.assertIn("Build x86_64 from ami-a", self.out.getvalue())
+        self.assertIn("Will build the x86_64 AMI from ami-a", self.out.getvalue())
         self.images.begin.assert_not_called()
         self.images.retire.assert_not_called()
 

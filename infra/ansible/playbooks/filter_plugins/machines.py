@@ -463,7 +463,7 @@ def bench_session_costs(session, current_spot, palette, added_minutes=None):
         estimate, maximum = (row[-1] for row in session_cost_rows(session, added_start, added_minutes, rate, on_demand))
         added_estimate = highlight(estimate, palette.get("warning" if estimate == "unavailable" else "price"), bold=True)
         added_maximum = highlight(maximum, palette.get("warning" if maximum == "unavailable" else "limit"), bold=True)
-        lines.append(f"  Added {bench_duration(added_minutes)}     Estimated {added_estimate} · Maximum {added_maximum} (included above)")
+        lines.append(f"  Extension ({bench_duration(added_minutes)}) · Estimated {added_estimate} · Maximum {added_maximum} (included above)")
     return {"table": "\n".join(lines), "alert": "\n".join(alert), "current": current}
 
 
@@ -559,12 +559,12 @@ def benchmark_machines(descriptions, zones, spot_prices, pricing, region, option
     if trials:
         trial_price, trial = min(trials)
         offer = highlight(f"${bench_usd(trial_price)}/h", palette.get("price"))
-        lines.append(f"Cheapest Spot Instance with full CPU counters ({offer})")
+        lines.append(f"To launch the cheapest Spot Instance with full CPU counters ({offer}), run")
         lines.append(launch_command(trial, palette))
         if metals and min(metals)[1] != trial:
             metal_price, metal = min(metals)
             offer = highlight(f"${bench_usd(metal_price)}/h", palette.get("price"))
-            lines.append(f"Cheapest bare-metal Spot Instance ({offer})")
+            lines.append(f"To launch the cheapest bare-metal Spot Instance ({offer}), run")
             lines.append(launch_command(metal, palette))
     else:
         lines.append("No matching instance type has full counters and both prices. You can broaden the filters or try again later.")

@@ -84,16 +84,21 @@ def preview(context, plan, rates, ssh_ip, *, after_build=False):
         arch, separator, detail = reason.partition(" · ")
         lines.append(f"  {labels.get(arch, arch)}{separator}{detail}")
     for arch, image_id in plan["active"].items():
+        image = bench_color(image_id, "value")
+        if after_build:
+            lines.append(f"  {labels[arch]} · {image} · {bench_color('ready', 'success')}")
+            continue
         if arch in actions:
-            action = bench_color("replace", "warning")
+            action = bench_color("Will replace", "warning")
         elif plan["sources"]:
-            action = bench_color("keep", "success")
+            action = bench_color("Will keep", "success")
         else:
-            action = bench_color("remove", "error")
-        lines.append(f"  {labels[arch]} · {bench_color(image_id, 'value')} · {action}")
+            action = bench_color("Will remove", "error")
+        lines.append(f"  {action} the {labels[arch]} AMI ({image}).")
     if plan["delete"]:
         images = ", ".join(bench_color(image_id, "value") for image_id in plan["delete"])
-        lines.append(f"  {bench_color('Remove', 'error')} {images} and the associated project snapshots.")
+        when = " once all builds succeed" if actions else ""
+        lines.append(f"  {bench_color('Will remove', 'error')} {images} and the associated project snapshots{when}.")
     if plan["snapshots"]:
         snapshots = ", ".join(bench_color(snapshot, "value") for snapshot in plan["snapshots"])
         lines.append(f"  Current root snapshots · {snapshots}")
@@ -111,25 +116,18 @@ def preview(context, plan, rates, ssh_ip, *, after_build=False):
             source = bench_color(plan["sources"][arch], "value")
             instance = bench_color(builder["instance_type"], "value")
             price = bench_color(hourly_price(hourly), "price")
-            lines.append(f"  Build {labels[arch]} from {source} on {instance} · {volume} · {price}")
+            lines.append(f"  Will build the {labels[arch]} AMI from {source} on {instance} · {volume} · {price}")
         if len(actions) == 2:
             lines.append("  Both builders will run in parallel.")
         build_cost = (total * ESTIMATED_RUN_MINUTES + disk * len(actions) * ESTIMATED_STOPPED_MINUTES) / 60
         estimate = bench_color(f"~${bench_usd(build_cost)}", "price")
-        running = bench_color(f"~{ESTIMATED_RUN_MINUTES} min", "value")
-        stopped = bench_color(f"~{ESTIMATED_STOPPED_MINUTES} min", "value")
         maximum = bench_color(f"~${bench_usd(total, maximum=True)}", "limit")
-        lines.extend([
-            f"  Estimated build cost · {estimate} including disk and public IPv4",
-            f"  Per builder · {running} running and {stopped} stopped for image capture",
-            f"  If each builder runs until its one-hour deadline · {maximum} total",
-            "  Retries, longer waits and snapshots kept during replacement can add costs.",
-        ])
+        lines.append(f"  Build cost · Estimated {estimate} · Max {maximum}")
         if ssh_ip == "self-ip":
             lookup = bench_color("https://checkip.amazonaws.com", "value")
-            lines.append(f"  Builder SSH · only your public IPv4 address, looked up at {lookup}")
+            lines.append(f"  Builder SSH · Will look up your public IPv4 address at {lookup} and allow only that address.")
         else:
-            lines.append(f"  Builder SSH · allow connections from {bench_ssh_ranges(ssh_ip)}")
+            lines.append(f"  Builder SSH · Will allow connections from {bench_ssh_ranges(ssh_ip)}")
             if "0.0.0.0/0" in ssh_ip or "::/0" in ssh_ip:
                 lines.append("  " + bench_message("WARNING: SSH will be open to the internet."))
     elif not after_build:

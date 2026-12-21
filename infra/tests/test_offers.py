@@ -41,7 +41,7 @@ class SessionCostTests(unittest.TestCase):
         costs = machines.bench_session_costs(session, "", {}, 60)
         self.assertIn("Estimated $0.1859 (instance $0.1602, disk + public IPv4 $0.0257)", costs["alert"])
         self.assertIn("Maximum $0.1859 (instance $0.1602, disk + public IPv4 $0.0257)", costs["alert"])
-        self.assertIn("Added 1 h     Estimated $0.0622 · Maximum $0.0623", costs["table"])
+        self.assertIn("Extension (1 h) · Estimated $0.0622 · Maximum $0.0623 (included above)", costs["table"])
         self.assertIn("32 GiB gp3 disk", costs["alert"])
 
     def test_disk_proration_splits_partial_hours_at_midnight_utc(self):
@@ -58,7 +58,7 @@ class SessionCostTests(unittest.TestCase):
         costs = machines.bench_session_costs(session, "", {}, 17)
         self.assertIn("Estimated $0.0114 (instance $0.0057, disk + public IPv4 $0.0057)", costs["alert"])
         self.assertIn("Maximum $0.0114 (instance $0.0057, disk + public IPv4 $0.0057)", costs["alert"])
-        self.assertIn("Added 17 min     Estimated $0.0102 · Maximum $0.0102", costs["table"])
+        self.assertIn("Extension (17 min) · Estimated $0.0102 · Maximum $0.0102 (included above)", costs["table"])
 
     def test_duration_formats_hours_and_remaining_minutes(self):
         self.assertEqual(machines.bench_duration(77), "1 h 17 min")
@@ -115,7 +115,7 @@ class SessionCostTests(unittest.TestCase):
         self.assertNotIn("\033", costs["alert"])
         self.assertIn("Estimated unavailable", costs["alert"])
         self.assertIn("Maximum $0.1817 (instance $0.1602, disk + public IPv4 $0.0215)", costs["alert"])
-        self.assertNotIn("Added", costs["alert"])
+        self.assertNotIn("Extension (", costs["alert"])
 
 
 class ProcessorColorTests(unittest.TestCase):
@@ -274,8 +274,11 @@ class SpotOfferTests(unittest.TestCase):
         self.assertLess(table.index("make up"), table.index("── INSTANCE TYPES"))
         self.assertLess(table.index("── INSTANCE TYPES"), table.index("Interrupted ="))
 
-        self.assertIn("Cheapest Spot Instance with full CPU counters ($0.2500/h)", table)
-        self.assertIn("make up ARGS='--name instance-m8g --type m8g.metal --hours 1 --market spot'", table)
+        self.assertIn(
+            "To launch the cheapest Spot Instance with full CPU counters ($0.2500/h), run\n"
+            "  make up ARGS='--name instance-m8g --type m8g.metal --hours 1 --market spot'",
+            table,
+        )
         self.assertRegex(table, r"c8g\.metal\s+arm64\s+-\s+-\s+full")
 
     @patch.object(machines, "full_counter_sizes", return_value=set())
