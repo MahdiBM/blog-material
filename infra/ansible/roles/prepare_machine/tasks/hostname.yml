@@ -1,12 +1,14 @@
 ---
 - name: hostname | Keep the session hostname across reboots
-  ansible.builtin.copy:
-    dest: /etc/cloud/cloud.cfg.d/99-benchmark-hostname.cfg
-    content: |
-      preserve_hostname: true
+  community.general.write_binary_file:
+    path: /etc/cloud/cloud.cfg.d/99-benchmark-hostname.cfg
+    content: "{{ prepare_machine_hostname_config | b64encode }}"
     owner: root
     group: root
     mode: "u=rw,g=r,o=r"
+  vars:
+    prepare_machine_hostname_config: |
+      preserve_hostname: true
   tags:
     - hostname
 

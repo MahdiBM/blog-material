@@ -1,0 +1,8 @@
+---
+- name: stop-warmup | Stop any remaining Swift compiler warm-up
+  ansible.builtin.command:
+    argv: [systemctl, stop, bench-swift-warmup.service]
+  become: true
+  register: install_swift__warmup_stop
+  changed_when: false
+  failed_when: install_swift__warmup_stop.rc not in [0, 5]

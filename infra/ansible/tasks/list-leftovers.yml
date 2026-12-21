@@ -14,112 +14,121 @@
     leftovers_schedule_group: "{{ bench_project if leftovers_all else bench_schedule_group_name }}"
     leftovers_group_prefix: "{{ bench_project ~ '-session-' if leftovers_all else bench_schedule_group_name }}"
     leftovers_group_pattern: "{{ '^' ~ (leftovers_group_prefix | regex_escape) ~ ('' if leftovers_all else '$') }}"
+    leftovers_named_groups: "{{ leftovers_all or bench_session_name != 'default' }}"
+    leftovers_scope: ["--profile", "{{ bench_aws_profile }}", "--region", "{{ bench_region }}"]
+    leftovers_queries:
+      instances: >-
+        {{ ['ec2', 'describe-instances'] + leftovers_scope +
+           ['--filters', bench_tag_filter, 'Name=instance-state-name,Values=' ~ (leftovers_instance_states | join(','))]
+           + leftovers_tag_filter
+           + ['--query', 'Reservations[].Instances[] | ' ~ leftovers_session_filter ~ '.[InstanceId,State.Name,Tags]', '--output', 'json'] }}
+      volumes: >-
+        {{ ['ec2', 'describe-volumes'] + leftovers_scope +
+           ['--filters', bench_tag_filter, 'Name=status,Values=' ~ ((bench_volume_states + ['deleting']) | join(','))]
+           + leftovers_tag_filter
+           + ['--query', 'Volumes | ' ~ leftovers_session_filter ~ '.[VolumeId,State,Tags]', '--output', 'json'] }}
+      schedules: >-
+        {{ ['scheduler', 'list-schedules'] + leftovers_scope +
+           ['--group-name', leftovers_schedule_group, '--query', 'Schedules[].[Name,State]', '--output', 'json'] }}
+      groups: >-
+        {{ ['scheduler', 'list-schedule-groups'] + leftovers_scope +
+           ['--name-prefix', leftovers_group_prefix, '--query', 'ScheduleGroups[].[Name,State]', '--output', 'json'] }}
+      tagged: >-
+        {{ ['resourcegroupstaggingapi', 'get-resources'] + leftovers_scope +
+           ['--resource-type-filters', 'ec2:key-pair', 'ec2:security-group', 'events:rule', 'cloudwatch:alarm', '--tag-filters']
+           + leftovers_tagging_filters
+           + ['--query', 'ResourceTagMappingList | ' ~ leftovers_session_filter ~ '.[ResourceARN,`null`,Tags]', '--output', 'json'] }}
   block:
-    - name: list-leftovers | List the instances that are left
+    - name: list-leftovers | Check for remaining resources in parallel
       ansible.builtin.command:
-        argv: >-
-          {{ ['aws', 'ec2', 'describe-instances', '--profile', bench_aws_profile, '--region', bench_region, '--filters',
-              bench_tag_filter, 'Name=instance-state-name,Values=' ~ (leftovers_instance_states | join(','))]
-             + leftovers_tag_filter
-             + ['--query', 'Reservations[].Instances[] | ' ~ leftovers_session_filter ~ '.[InstanceId,State.Name,Tags]', '--output', 'json'] }}
-      register: bench_leftover_instances
+        argv: ["{{ bench_aws_reads_script }}"]
+        stdin: "{{ batch | to_json }}"
+      register: leftovers_batch
       changed_when: false
-      retries: "{{ leftovers_retries }}"
-      delay: 10
-      until: >-
-        bench_leftover_instances.rc != 0 or bench_leftover_instances.stdout | from_json | length == 0
-        or bench_leftover_instances.attempts | default(1) > leftovers_retries
+      check_mode: false
+      vars:
+        batch:
+          queries: >-
+            {{ leftovers_queries if leftovers_named_groups else
+               leftovers_queries | dict2items | rejectattr('key', 'equalto', 'groups') | items2dict }}
+          allow_missing: [schedules]
+      when: leftovers_retries == 0
 
-    - name: list-leftovers | List remaining volumes and volumes AWS is deleting
-      ansible.builtin.command:
-        argv: >-
-          {{ ['aws', 'ec2', 'describe-volumes', '--profile', bench_aws_profile, '--region', bench_region, '--filters',
-              bench_tag_filter, 'Name=status,Values=' ~ ((bench_volume_states + ['deleting']) | join(','))]
-             + leftovers_tag_filter
-             + ['--query', 'Volumes | ' ~ leftovers_session_filter ~ '.[VolumeId,State,Tags]', '--output', 'json'] }}
-      register: bench_leftover_volumes
-      changed_when: false
-      retries: "{{ leftovers_retries }}"
-      delay: 10
-      until: >-
-        bench_leftover_volumes.rc != 0 or bench_leftover_volumes.stdout | from_json | rejectattr('1', 'equalto', 'deleting') | list | length == 0
-        or bench_leftover_volumes.attempts | default(1) > leftovers_retries
+    - name: list-leftovers | Wait for each resource to disappear during cleanup
+      when: leftovers_retries > 0
+      block:
+        - name: list-leftovers | List the instances that are left
+          ansible.builtin.command:
+            argv: "{{ ['aws'] + leftovers_queries.instances }}"
+          register: bench_leftover_instances
+          changed_when: false
+          retries: "{{ leftovers_retries }}"
+          delay: 10
+          until: >-
+            bench_leftover_instances.rc != 0 or bench_leftover_instances.stdout | from_json | length == 0
+            or bench_leftover_instances.attempts | default(1) > leftovers_retries
 
-    - name: list-leftovers | List the schedules that are left
-      ansible.builtin.command:
-        argv:
-          - aws
-          - scheduler
-          - list-schedules
-          - --profile
-          - "{{ bench_aws_profile }}"
-          - --region
-          - "{{ bench_region }}"
-          - --group-name
-          - "{{ leftovers_schedule_group }}"
-          - --query
-          - "Schedules[].[Name,State]"
-          - --output
-          - json
-      register: bench_leftover_schedules
-      changed_when: false
-      failed_when: bench_leftover_schedules.rc != 0 and '(ResourceNotFoundException)' not in bench_leftover_schedules.stderr
-      retries: "{{ leftovers_retries }}"
-      delay: 10
-      until: >-
-        bench_leftover_schedules.rc != 0 or bench_leftover_schedules.stdout | from_json | length == 0
-        or bench_leftover_schedules.attempts | default(1) > leftovers_retries
+        - name: list-leftovers | List remaining volumes and volumes AWS is deleting
+          ansible.builtin.command:
+            argv: "{{ ['aws'] + leftovers_queries.volumes }}"
+          register: bench_leftover_volumes
+          changed_when: false
+          retries: "{{ leftovers_retries }}"
+          delay: 10
+          until: >-
+            bench_leftover_volumes.rc != 0 or bench_leftover_volumes.stdout | from_json | rejectattr('1', 'equalto', 'deleting') | list | length == 0
+            or bench_leftover_volumes.attempts | default(1) > leftovers_retries
 
-    - name: list-leftovers | List the named schedule groups that are left
-      ansible.builtin.command:
-        argv:
-          - aws
-          - scheduler
-          - list-schedule-groups
-          - --profile
-          - "{{ bench_aws_profile }}"
-          - --region
-          - "{{ bench_region }}"
-          - --name-prefix
-          - "{{ leftovers_group_prefix }}"
-          - --query
-          - "ScheduleGroups[].[Name,State]"
-          - --output
-          - json
-      register: bench_leftover_groups
-      changed_when: false
-      retries: "{{ leftovers_retries }}"
-      delay: 10
-      until: >-
-        bench_leftover_groups.rc != 0 or bench_leftover_groups.stdout | from_json | selectattr('0', 'match', leftovers_group_pattern) | list | length == 0
-        or bench_leftover_groups.attempts | default(1) > leftovers_retries
-      when: leftovers_project_wide | default(false) or bench_session_name != 'default'
+        - name: list-leftovers | List the schedules that are left
+          ansible.builtin.command:
+            argv: "{{ ['aws'] + leftovers_queries.schedules }}"
+          register: bench_leftover_schedules
+          changed_when: false
+          failed_when: bench_leftover_schedules.rc != 0 and '(ResourceNotFoundException)' not in bench_leftover_schedules.stderr
+          retries: "{{ leftovers_retries }}"
+          delay: 10
+          until: >-
+            bench_leftover_schedules.rc != 0 or bench_leftover_schedules.stdout | from_json | length == 0
+            or bench_leftover_schedules.attempts | default(1) > leftovers_retries
 
-    - name: list-leftovers | List the tagged key pairs, security groups, Spot rules and alarms that are left
-      ansible.builtin.command:
-        argv: >-
-          {{ ['aws', 'resourcegroupstaggingapi', 'get-resources', '--profile', bench_aws_profile, '--region', bench_region,
-              '--resource-type-filters', 'ec2:key-pair', 'ec2:security-group', 'events:rule', 'cloudwatch:alarm', '--tag-filters']
-             + leftovers_tagging_filters
-             + ['--query', 'ResourceTagMappingList | ' ~ leftovers_session_filter ~ '.[ResourceARN,`null`,Tags]', '--output', 'json'] }}
-      register: bench_leftover_tagged
-      changed_when: false
-      retries: "{{ leftovers_retries }}"
-      delay: 10
-      until: >-
-        bench_leftover_tagged.rc != 0 or bench_leftover_tagged.stdout | from_json | length == 0
-        or bench_leftover_tagged.attempts | default(1) > leftovers_retries
+        - name: list-leftovers | List the named schedule groups that are left
+          ansible.builtin.command:
+            argv: "{{ ['aws'] + leftovers_queries.groups }}"
+          register: bench_leftover_groups
+          changed_when: false
+          retries: "{{ leftovers_retries }}"
+          delay: 10
+          until: >-
+            bench_leftover_groups.rc != 0 or bench_leftover_groups.stdout | from_json | selectattr('0', 'match', leftovers_group_pattern) | list | length == 0
+            or bench_leftover_groups.attempts | default(1) > leftovers_retries
+          when: leftovers_named_groups
+
+        - name: list-leftovers | List the tagged key pairs, security groups, Spot rules and alarms that are left
+          ansible.builtin.command:
+            argv: "{{ ['aws'] + leftovers_queries.tagged }}"
+          register: bench_leftover_tagged
+          changed_when: false
+          retries: "{{ leftovers_retries }}"
+          delay: 10
+          until: >-
+            bench_leftover_tagged.rc != 0 or bench_leftover_tagged.stdout | from_json | length == 0
+            or bench_leftover_tagged.attempts | default(1) > leftovers_retries
 
     - name: list-leftovers | Record the resources that are left
+      vars:
+        remaining: >-
+          {{ leftovers_batch.stdout | from_json if leftovers_retries == 0 else
+             {'instances': bench_leftover_instances, 'volumes': bench_leftover_volumes, 'schedules': bench_leftover_schedules,
+              'groups': bench_leftover_groups, 'tagged': bench_leftover_tagged} }}
       ansible.builtin.set_fact:
-        bench_remaining_tagged: "{{ bench_leftover_tagged.stdout | from_json }}"
-        bench_remaining_instances: "{{ bench_leftover_instances.stdout | from_json }}"
-        bench_remaining_volumes: "{{ bench_leftover_volumes.stdout | from_json | rejectattr('1', 'equalto', 'deleting') | list }}"
-        bench_deleting_volumes: "{{ bench_leftover_volumes.stdout | from_json | selectattr('1', 'equalto', 'deleting') | map('first') | sort }}"
-        bench_remaining_schedules: "{{ bench_leftover_schedules.stdout | from_json if bench_leftover_schedules.rc == 0 else [] }}"
+        bench_remaining_tagged: "{{ remaining.tagged.stdout | from_json }}"
+        bench_remaining_instances: "{{ remaining.instances.stdout | from_json }}"
+        bench_remaining_volumes: "{{ remaining.volumes.stdout | from_json | rejectattr('1', 'equalto', 'deleting') | list }}"
+        bench_deleting_volumes: "{{ remaining.volumes.stdout | from_json | selectattr('1', 'equalto', 'deleting') | map('first') | sort }}"
+        bench_remaining_schedules: "{{ remaining.schedules.stdout | from_json if remaining.schedules.rc == 0 else [] }}"
         bench_remaining_groups: >-
-          {{ bench_leftover_groups.stdout | from_json | selectattr('0', 'match', leftovers_group_pattern) | list
-             if bench_leftover_groups is not skipped else [] }}
+          {{ remaining.groups.stdout | from_json | selectattr('0', 'match', leftovers_group_pattern) | list
+             if leftovers_named_groups else [] }}
 
     - name: list-leftovers | Summarize the resources that are left
       ansible.builtin.set_fact:

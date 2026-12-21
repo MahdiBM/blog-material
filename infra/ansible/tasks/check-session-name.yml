@@ -15,52 +15,53 @@
       Check `make status` in the original checkout. To launch another instance, choose a different `--name`.
     quiet: true
 
-- name: check-session-name | Check for an existing schedule alarm even if its tags are missing
+- name: check-session-name | Check for existing alerts even if their tags are missing
   ansible.builtin.command:
-    argv:
-      - aws
-      - cloudwatch
-      - describe-alarms
-      - --profile
-      - "{{ bench_aws_profile }}"
-      - --region
-      - "{{ bench_region }}"
-      - --alarm-names
-      - "{{ bench_project }}-schedule-errors-{{ bench_session_name }}"
-      - --query
-      - MetricAlarms[].AlarmName
-      - --output
-      - json
-  register: up_existing_alarms
+    argv: ["{{ bench_aws_reads_script }}"]
+    stdin: "{{ batch | to_json }}"
+  register: up_alerts
   changed_when: false
-
-- name: check-session-name | Check for an existing Spot interruption rule even if its tags are missing
-  ansible.builtin.command:
-    argv:
-      - aws
-      - events
-      - describe-rule
-      - --profile
-      - "{{ bench_aws_profile }}"
-      - --region
-      - "{{ bench_region }}"
-      - --name
-      - "{{ bench_project }}-spot-session-{{ bench_session_name }}"
-      - --query
-      - Name
-      - --output
-      - text
-  register: up_existing_rule
-  changed_when: false
-  failed_when: up_existing_rule.rc != 0 and '(ResourceNotFoundException)' not in up_existing_rule.stderr
-  when: up_market == 'spot'
+  check_mode: false
+  vars:
+    batch:
+      queries: "{{ alerts if up_market == 'spot' else {'alarms': alerts.alarms} }}"
+      allow_missing: [rule]
+    alerts:
+      alarms:
+        - cloudwatch
+        - describe-alarms
+        - --profile
+        - "{{ bench_aws_profile }}"
+        - --region
+        - "{{ bench_region }}"
+        - --alarm-names
+        - "{{ bench_project }}-schedule-errors-{{ bench_session_name }}"
+        - --query
+        - MetricAlarms[].AlarmName
+        - --output
+        - json
+      rule:
+        - events
+        - describe-rule
+        - --profile
+        - "{{ bench_aws_profile }}"
+        - --region
+        - "{{ bench_region }}"
+        - --name
+        - "{{ bench_project }}-spot-session-{{ bench_session_name }}"
+        - --query
+        - Name
+        - --output
+        - text
 
 - name: check-session-name | Prevent replacing an existing alert
   ansible.builtin.assert:
     that:
-      - up_existing_alarms.stdout | from_json | length == 0
-      - up_existing_rule is skipped or up_existing_rule.rc != 0
+      - reads.alarms.stdout | from_json | length == 0
+      - up_market != 'spot' or reads.rule.rc != 0
     fail_msg: >-
       An existing alert already uses the name for `{{ bench_session_name }}`.
       To launch a new instance without replacing it, choose a different `--name`.
     quiet: true
+  vars:
+    reads: "{{ up_alerts.stdout | from_json }}"

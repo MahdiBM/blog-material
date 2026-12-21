@@ -37,13 +37,15 @@
     - packages
 
 - name: provision | Configure the kernel for benchmarking
-  ansible.builtin.copy:
-    content: |
-      GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX {{ prepare_machine_kernel_parameters | join(' ') }}"
-    dest: /etc/default/grub.d/99-nosmt-mitigations.cfg
+  community.general.write_binary_file:
+    path: /etc/default/grub.d/99-nosmt-mitigations.cfg
+    content: "{{ prepare_machine_grub_config | b64encode }}"
     owner: root
     group: root
     mode: "u=rw,g=r,o=r"
+  vars:
+    prepare_machine_grub_config: |
+      GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX {{ prepare_machine_kernel_parameters | join(' ') }}"
   notify: Regenerate grub config so the kernel cmdline changes take effect
   tags:
     - benchmark_tuning
@@ -81,13 +83,15 @@
     - benchmark_tuning
 
 - name: provision | Allow the benchmark user real-time priority and negative niceness
-  ansible.builtin.copy:
-    dest: /etc/security/limits.d/90-benchmarks.conf
-    content: |
-      {{ prepare_machine_benchmark_user }} - rtprio {{ prepare_machine_benchmark_rtprio }}
-      {{ prepare_machine_benchmark_user }} - nice {{ prepare_machine_benchmark_nice }}
+  community.general.write_binary_file:
+    path: /etc/security/limits.d/90-benchmarks.conf
+    content: "{{ prepare_machine_login_limits | b64encode }}"
     owner: root
     group: root
     mode: "u=rw,g=r,o=r"
+  vars:
+    prepare_machine_login_limits: |
+      {{ prepare_machine_benchmark_user }} - rtprio {{ prepare_machine_benchmark_rtprio }}
+      {{ prepare_machine_benchmark_user }} - nice {{ prepare_machine_benchmark_nice }}
   tags:
     - benchmark_tuning

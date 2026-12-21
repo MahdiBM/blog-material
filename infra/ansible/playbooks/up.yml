@@ -12,6 +12,7 @@
     up_minutes: "{{ bench_options.hours | default(bench_default_hours) | bench_minutes(bench_min_hours) }}"
     up_market: "{{ bench_options.market | default(bench_default_market) }}"
     up_zone: "{{ bench_options.zone | default('') }}"
+    up_check_zones: "{{ bench_builder or up_market == 'spot' or up_zone | length > 0 }}"
     up_ssh_ip: "{{ bench_options.ssh_ip | default('') }}"
     up_self_ip: "{{ up_ssh_ip in ['', 'self-ip'] }}"
     up_ipv4_octet: '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
@@ -239,32 +240,36 @@
               You can find arm64 and x86_64 alternatives with `make list-machines`.
             quiet: true
 
-        - name: Check the zones that can launch this instance type
-          when: bench_builder or up_market == 'spot' or up_zone | length > 0
-          block:
-            - name: Read the instance type offerings and default subnets
-              ansible.builtin.import_tasks: ../tasks/read-machine-offerings.yml
-              vars:
-                machine_offerings_instance_type: "{{ up_instance_type }}"
+        - name: Read regional availability, quotas and prices in parallel
+          ansible.builtin.import_tasks: ../tasks/read-machine-data.yml
+          vars:
+            instance_types: ["{{ up_instance_type }}"]
+            quota_market: "{{ up_market }}"
+            machine_reads: >-
+              {{ (['offerings', 'subnets'] if up_check_zones else [])
+                 + (['quota', 'instances'] if up_standard_instance else [])
+                 + ['on_demand']
+                 + (['spot_role', 'spot_prices'] if up_market == 'spot' else []) }}
 
-            - name: Require an eligible zone
-              ansible.builtin.assert:
-                that:
-                  - up_eligible_zones | length > 0
-                  - not up_zone or up_zone in up_eligible_zones
-                fail_msg: |-
-                  {% if up_zone %}
-                  Cannot launch '{{ up_instance_type }}' in '{{ up_zone }}'.
-                  {% endif %}
-                  {% if up_eligible_zones %}
-                  Choose a zone with an available default subnet ({{ up_eligible_zones | join(', ') }}) or omit --zone and retry.
-                  {% else %}
-                  No zone in '{{ bench_region }}' offers '{{ up_instance_type }}' with an available default subnet.
-                  Check the default subnets in that region or use `make list-machines` to choose another type.
-                  {% endif %}
-                quiet: true
-              vars:
-                up_eligible_zones: "{{ bench_offer_zones.get(up_instance_type, []) }}"
+        - name: Require an eligible zone
+          ansible.builtin.assert:
+            that:
+              - up_eligible_zones | length > 0
+              - not up_zone or up_zone in up_eligible_zones
+            fail_msg: |-
+              {% if up_zone %}
+              Cannot launch '{{ up_instance_type }}' in '{{ up_zone }}'.
+              {% endif %}
+              {% if up_eligible_zones %}
+              Choose a zone with an available default subnet ({{ up_eligible_zones | join(', ') }}) or omit --zone and retry.
+              {% else %}
+              No zone in '{{ bench_region }}' offers '{{ up_instance_type }}' with an available default subnet.
+              Check the default subnets in that region or use `make list-machines` to choose another type.
+              {% endif %}
+            quiet: true
+          vars:
+            up_eligible_zones: "{{ bench_offer_zones.get(up_instance_type, []) }}"
+          when: up_check_zones
 
         - name: Explain when EC2 checks the separate vCPU quota
           ansible.builtin.debug:
@@ -274,12 +279,8 @@
         - name: Check the Standard vCPU quota before launch
           when: up_standard_instance
           vars:
-            quota_market: "{{ up_market }}"
             bench_vcpu_quota: "{{ bench_vcpu_quotas[up_market] }}"
           block:
-            - name: Read the Standard vCPU quota
-              ansible.builtin.import_tasks: ../tasks/read-vcpu-quota.yml
-
             - name: Count the project's existing instances toward the quota
               ansible.builtin.import_tasks: ../tasks/read-project-usage.yml
 
@@ -314,11 +315,6 @@
               ansible.builtin.debug:
                 msg: "WARNING: Project vCPU usage is unavailable. EC2 will check the remaining quota at launch."
               when: bench_vcpu_quota is not none and bench_project_usage[up_market] is none
-
-        - name: Fetch the On-Demand price
-          ansible.builtin.import_tasks: ../tasks/read-on-demand-prices.yml
-          vars:
-            instance_types: ["{{ up_instance_type }}"]
 
         - name: Read the products
           ansible.builtin.set_fact:
@@ -356,7 +352,7 @@
         - name: Find the lowest Spot price
           when: up_market == 'spot'
           block:
-            - name: Read the service-linked role for Spot Instances
+            - name: Verify access to the service-linked role for Spot Instances
               ansible.builtin.import_tasks: ../tasks/read-spot-role.yml
 
             - name: Require the service-linked role for Spot Instances
@@ -370,11 +366,6 @@
                   Once the role is ready, you can retry `{{ 'up' | bench_command }}`.
                   To launch an On-Demand Instance, run `{{ 'up' | bench_command(market='on-demand') }}`.
                 quiet: true
-
-            - name: Fetch the current Spot prices
-              ansible.builtin.import_tasks: ../tasks/read-spot-prices.yml
-              vars:
-                spot_price_types: ["{{ up_instance_type }}"]
 
             - name: Keep the lowest Spot price in each zone
               ansible.builtin.set_fact:

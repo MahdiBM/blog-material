@@ -214,6 +214,7 @@ class SessionOverviewTests(unittest.TestCase):
                 "ansible-playbook", "-i", "inventory/benchmark.yml", "playbooks/overview.yml", "-e",
                 json.dumps({
                     "bench_known_sessions": sessions, "bench_aws_profile": "test-profile", "bench_infra_dir": str(self.root),
+                    "bench_aws_reads_script": str(INFRA / "scripts/aws-reads.sh"),
                 }),
             ],
             cwd=ANSIBLE, text=True, capture_output=True,

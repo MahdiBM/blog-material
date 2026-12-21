@@ -21,14 +21,18 @@ if __package__:
     from .builder import BuilderLog
     from .config import CONFIG_NAME, read_config, read_defaults
     from .options import parse_options, resume_arguments, stderr_text, valid_session_name
+    from .playbooks.filter_plugins.machines import architecture_color
     from .playbooks.filter_plugins.session_ownership import builder_workspace_arch
+    from .playbooks.filter_plugins.terminal import bench_color, bench_palette
 else:
     import maintenance
     from ami import ARCHITECTURES, PROJECT, UNCAPTURED_PHASES, ImageError, Images, builder_name, resource_id
     from builder import BuilderLog
     from config import CONFIG_NAME, read_config, read_defaults
     from options import parse_options, resume_arguments, stderr_text, valid_session_name
+    from playbooks.filter_plugins.machines import architecture_color
     from playbooks.filter_plugins.session_ownership import builder_workspace_arch
+    from playbooks.filter_plugins.terminal import bench_color, bench_palette
 
 
 INFRA = Path(__file__).resolve().parent.parent
@@ -470,7 +474,8 @@ def down_builder(name, *, log=None):
     for key in ("TF_CLI_ARGS", "TF_CLI_ARGS_workspace"):
         env.pop(key, None)
     try:
-        command = ["terraform", "workspace", "delete", name]
+        color_args = ["-no-color"] if log or not bench_palette(None) else []
+        command = ["terraform", "workspace", "delete", *color_args, name]
         if log:
             log.run(command, cwd=TERRAFORM, env=env, step="workspace cleanup")
         else:
@@ -557,14 +562,17 @@ def build_image(images, plan, build, ssh_ip, log):
 
 
 def announce_builders(logs):
+    building = bench_color("Building", "progress")
+    architectures = " and ".join(bench_color(arch, architecture_color(arch)) for arch in logs)
     if len(logs) == 1:
-        print(f"Building the {next(iter(logs))} AMI...")
+        print(f"{building} the {architectures} AMI...")
         print("You can follow the builder’s output in another terminal:")
     else:
-        print("Building x86_64 and arm64 AMIs in parallel...")
+        print(f"{building} {architectures} AMIs in parallel...")
         print("You can follow each builder’s output in another terminal:")
     for log in logs.values():
-        print(f"  tail -F -n10 {shlex.quote(str(log.path))}")
+        command = f"tail -F -n10 {shlex.quote(str(log.path))}"
+        print(f"  {bench_color(command, 'command')}")
     print(flush=True)
 
 
@@ -807,7 +815,9 @@ def reconcile_images(context, automatic, ssh_ip, *, destroy=False):
     if current["pending"] or maintenance.read_operations(INFRA) or current["build"] or set(current["delete"]) - set(plan["delete"]):
         raise SessionError("The AMI plan changed during the build. Run `make bootstrap` to review it.")
     if current["delete"]:
-        images.retire(current)
+        current = images.retire(current)
+    if plan["build"]:
+        maintenance.preview(context, current, rates, ssh_ip, after_build=True)
 
 
 def bootstrap(target, options, arguments):
@@ -836,7 +846,8 @@ def bootstrap(target, options, arguments):
         action = "check-sessions" if destroy and reconcile else target
         context = read_playbook_result("check-bootstrap", "bench_context_file", bootstrap_action=action,
                                        bench_known_session_names=builders if destroy else [])
-        subprocess.run(["terraform", "init", "-input=false", "-lockfile=readonly"], cwd=folder, check=True)
+        color_args = [] if bench_palette(None) else ["-no-color"]
+        subprocess.run(["terraform", "init", *color_args, "-input=false", "-lockfile=readonly"], cwd=folder, check=True)
         if destroy and reconcile:
             reconcile_images(context, automatic, None, destroy=True)
         env = dict(
@@ -845,6 +856,8 @@ def bootstrap(target, options, arguments):
             TF_VAR_monthly_budget_usd=json.dumps(budget["monthly_budget_usd"]),
             TF_VAR_additional_budget_alerts_usd=json.dumps(budget.get("additional_budget_alerts_usd") or []),
         )
+        if "-no-color" not in arguments:
+            arguments = [*color_args, *arguments]
         subprocess.run(["terraform", "destroy" if destroy else "apply", *arguments], cwd=folder, env=env, check=True)
     if not destroy and reconcile:
         with lock("project", shared=True):

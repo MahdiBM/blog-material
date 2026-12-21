@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -60,7 +61,7 @@ BAKED_FILES = (
 ROLE_SESSION_TASKS = {
     "prepare_machine": {"hostname.yml"},
     "benchmark_tools": {"session.yml"},
-    "install_swift": {"advisory.yml", "extras.yml", "verify-prepared.yml"},
+    "install_swift": {"advisory.yml", "extras.yml", "stop-warmup.yml", "verify-prepared.yml"},
 }
 
 
@@ -404,8 +405,12 @@ class Images:
         }
 
     def verify_metadata(self, entry, image, snapshot):
-        volume_size = entry["inputs"].get("root_volume_size_gib", 20)
+        self.verify_image(entry, image)
+        self.verify_snapshot(entry, snapshot)
+
+    def verify_image(self, entry, image):
         if image is not None:
+            volume_size = entry["inputs"].get("root_volume_size_gib", 20)
             try:
                 if (image["OwnerId"] != self.account or not owns_tags(image, self.capture_tags(entry))
                         or image["Name"] != image_name(entry)
@@ -427,7 +432,10 @@ class Images:
                                    "--attribute", "launchPermission").get("LaunchPermissions")
             if image.get("Public") is not False or permissions != []:
                 raise ImageError(f"Image {image['ImageId']} in {self.region} has external or unverified launch permissions.")
+
+    def verify_snapshot(self, entry, snapshot):
         if snapshot is not None:
+            volume_size = entry["inputs"].get("root_volume_size_gib", 20)
             if (snapshot.get("OwnerId") != self.account or not owns_tags(snapshot, self.capture_tags(entry))
                     or snapshot.get("VolumeSize") != volume_size or snapshot.get("Encrypted") is not True):
                 raise ImageError(f"Cannot verify the owner or metadata for snapshot {snapshot.get('SnapshotId')} "
@@ -438,7 +446,7 @@ class Images:
             if permissions != []:
                 raise ImageError(f"Snapshot {snapshot['SnapshotId']} in {self.region} has external or unverified permissions.")
 
-    def inventory(self, value, *, require_builder_gone=None, cancel=None):
+    def inventory(self, value, *, require_builder_gone=None, cancel=None, pool=None):
         build_tag = f"{PROJECT}-build-id"
         builder_scope = {"Project": PROJECT}
         scope = {key: CAPTURE_TAGS[key] for key in ("Project", f"{PROJECT}-purpose")}
@@ -452,13 +460,20 @@ class Images:
             target_tags = {build_tag: target["build_id"], f"{PROJECT}-session-costs": target["workspace"]}
             entries.extend(entry for arch, entry in pending.items() if arch != require_builder_gone)
             pending = {require_builder_gone: target}
-        wait(0, cancel)
-        images = self.aws("ec2", "describe-images", "--owners", "self", *IMAGE_FLAGS, "--filters", *filters_for(scope))
-        wait(0, cancel)
-        snapshots = self.aws("ec2", "describe-snapshots", "--owner-ids", "self", "--filters", *filters_for(scope))
-        wait(0, cancel)
-        builders = self.aws("ec2", "describe-instances", "--filters", *filters_for(builder_scope),
-                            "Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down")
+        requests = (
+            ("ec2", "describe-images", "--owners", "self", *IMAGE_FLAGS, "--filters", *filters_for(scope)),
+            ("ec2", "describe-snapshots", "--owner-ids", "self", "--filters", *filters_for(scope)),
+            ("ec2", "describe-instances", "--filters", *filters_for(builder_scope),
+             "Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down"),
+        )
+        if pool is not None and require_builder_gone is None and cancel is None:
+            responses = pool.map(lambda request: self.aws(*request), requests)
+        else:
+            responses = []
+            for request in requests:
+                wait(0, cancel)
+                responses.append(self.aws(*request))
+        images, snapshots, builders = responses
         attempts = {entry["build_id"]: entry for entry in pending.values()}
         live = {}
         seen = set()
@@ -548,7 +563,14 @@ class Images:
 
     def plan(self, *, destroy=False):
         value = self.state()
-        images, snapshots, pending = self.inventory(value)
+        pool = ThreadPoolExecutor(max_workers=4)
+        try:
+            return self._plan(value, destroy, pool)
+        finally:
+            pool.shutdown(cancel_futures=True)
+
+    def _plan(self, value, destroy, pool):
+        images, snapshots, pending = self.inventory(value, pool=pool)
         plan = {"destroy": destroy, "build": [], "delete": [], "sources": {}, "inputs": {}, "origins": {},
                 "reasons": [], "pending": pending, "snapshots": sorted(snapshots), "retained_snapshot_bytes": {},
                 "active": {arch: entry["image_id"] for arch, entry in value["active"].items()},
@@ -565,19 +587,22 @@ class Images:
                                        f"(stage {entry['phase']}).")
         if pending:
             return plan
+        checks = []
         for entry in (*value["active"].values(), *value["retiring"].values()):
-            self.verify_metadata(entry, images.get(entry["image_id"]), snapshots.get(entry["snapshot_id"]))
+            checks.append(pool.submit(self.verify_image, entry, images.get(entry["image_id"])))
+            checks.append(pool.submit(self.verify_snapshot, entry, snapshots.get(entry["snapshot_id"])))
+        for check in checks:
+            check.result()
         plan["delete"].extend(sorted(value["retiring"]))
         if destroy:
             plan["delete"].extend(sorted(plan["active"].values()))
             return plan
         defaults = read_yaml(self.infra / SWIFT_ROLE_DEFAULTS, dict)
-        for arch in ARCHITECTURES:
-            inputs = fingerprints(self.infra, arch, defaults=defaults)
-            origin = self.canonical(arch)
+        plan["inputs"] = {arch: fingerprints(self.infra, arch, defaults=defaults) for arch in ARCHITECTURES}
+        for arch, origin in zip(ARCHITECTURES, pool.map(self.canonical, ARCHITECTURES), strict=True):
+            inputs = plan["inputs"][arch]
             plan["origins"][arch] = origin
             plan["sources"][arch] = origin["id"]
-            plan["inputs"][arch] = inputs
             entry = value["active"].get(arch)
             reason = self.build_reason(entry, value, images, snapshots, origin, inputs)
             if reason:
@@ -1033,6 +1058,7 @@ class Images:
         final = self.plan(destroy=plan["destroy"])
         if final["pending"] or final["delete"] or final["build"]:
             raise ImageError(f"AMI maintenance is incomplete in {self.region}. Run `make bootstrap` to review what remains.")
+        return final
 
     def image_references(self, snapshot_id):
         images = self.aws("ec2", "describe-images", "--owners", "self", *IMAGE_FLAGS, "--filters",

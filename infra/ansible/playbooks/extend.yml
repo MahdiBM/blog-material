@@ -289,13 +289,15 @@
       become: true
 
     - name: Move the deadline timer
-      ansible.builtin.copy:
-        dest: /etc/systemd/system/bench-deadline.timer.d/deadline.conf
-        content: |
+      community.general.write_binary_file:
+        path: /etc/systemd/system/bench-deadline.timer.d/deadline.conf
+        content: "{{ extend_deadline_timer_config | b64encode }}"
+        mode: "u=rw,g=r,o=r"
+      vars:
+        extend_deadline_timer_config: |
           [Timer]
           OnCalendar=
           OnCalendar={{ extend_deadline_calendar }} UTC
-        mode: "u=rw,g=r,o=r"
       become: true
 
     - name: Restart the deadline timer

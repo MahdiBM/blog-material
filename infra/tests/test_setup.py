@@ -104,6 +104,139 @@ class PreparedSetupTests(unittest.TestCase):
                 self.assertIn(f"Expected Swiftly {SWIFTLY_VERSION}", output)
                 self.assertFalse(self.defect.exists())
 
+    def run_warmup_tasks(self, *arguments, timer_state="active", start_status=0, stop_status=0, **variables):
+        trace = self.root / "warmup-trace"
+        trace.write_text("")
+        self.executable(
+            self.bin_dir / "systemctl",
+            r"""
+set -Eeuo pipefail
+case "$1" in
+  show)
+    printf 'timer\n' >> "$WARMUP_TRACE"
+    printf 'UnitFileState=enabled\nActiveState=%s\nTimersCalendar=OnCalendar=test UTC\n' "$TIMER_STATE"
+    ;;
+  stop)
+    test "$2" = bench-swift-warmup.service
+    printf 'stop\n' >> "$WARMUP_TRACE"
+    exit "$STOP_STATUS"
+    ;;
+  *) exit 97 ;;
+esac
+""",
+        )
+        self.executable(
+            self.bin_dir / "systemd-run",
+            r"""
+set -Eeuo pipefail
+printf 'start\n' >> "$WARMUP_TRACE"
+printf '%s\n' "$@" >> "$WARMUP_TRACE"
+exit "$START_STATUS"
+""",
+        )
+        setup = ANSIBLE / "playbooks/setup.yml"
+        [play] = yaml.safe_load(setup.read_text())
+        first_timer_check = next(
+            index for index, task in enumerate(play["pre_tasks"])
+            if task.get("ansible.builtin.import_tasks") == "../tasks/check-deadline-timer.yml"
+        )
+        tasks = play["pre_tasks"][first_timer_check:]
+        timer_tasks = yaml.safe_load((ANSIBLE / "tasks/check-deadline-timer.yml").read_text())
+        timer_tasks[0]["check_mode"] = False
+        timer = self.root / "check-deadline-timer.yml"
+        timer.write_text(json.dumps(timer_tasks))
+        for task in tasks:
+            if "ansible.builtin.import_tasks" in task:
+                task["ansible.builtin.import_tasks"] = str((setup.parent / task["ansible.builtin.import_tasks"]).resolve())
+        tasks[0]["ansible.builtin.import_tasks"] = str(timer)
+        swift = ANSIBLE / "roles/install_swift/tasks/main.yml"
+        join = next(
+            task for task in yaml.safe_load(swift.read_text())
+            if task.get("ansible.builtin.import_tasks") == "stop-warmup.yml"
+        )
+        join["ansible.builtin.import_tasks"] = str(swift.with_name("stop-warmup.yml"))
+        playbook = self.root / "warmup.yml"
+        playbook.write_text(json.dumps([{
+            "hosts": "localhost", "connection": "local", "gather_facts": False, "pre_tasks": tasks,
+            "tasks": [join, {"ansible.builtin.debug": {"msg": "Swift verification reached"}, "tags": "always"}],
+        }]))
+        result = subprocess.run(
+            ["ansible-playbook", "-i", "inventory/benchmark.yml", str(playbook), "-e", json.dumps({
+                "ansible_become": False,
+                "ansible_python_interpreter": sys.executable,
+                "bench_session_outputs": {"deadline_calendar": "test"},
+                "bench_session_image": {"mode": "ami"},
+                "bench_new_session": True,
+                "bench_additional_swift_toolchains": [],
+                **variables,
+            }), *arguments],
+            cwd=ANSIBLE, text=True, capture_output=True,
+            env={
+                **os.environ,
+                "ANSIBLE_NOCOLOR": "1",
+                "ANSIBLE_HOME": str(self.root / "ansible-home"),
+                "PATH": str(self.bin_dir) + os.pathsep + os.environ["PATH"],
+                "WARMUP_TRACE": str(trace),
+                "TIMER_STATE": timer_state,
+                "START_STATUS": str(start_status),
+                "STOP_STATUS": str(stop_status),
+            },
+        )
+        return result, trace.read_text().splitlines()
+
+    def test_prepared_session_warms_up_after_the_timer_and_joins_before_swift_checks(self):
+        role = yaml.safe_load((ANSIBLE / "roles/install_swift/tasks/main.yml").read_text())
+        steps = [task.get("ansible.builtin.import_tasks") or task.get("register") for task in role]
+        self.assertLess(steps.index("advisory.yml"), steps.index("stop-warmup.yml"))
+        self.assertLess(steps.index("stop-warmup.yml"), steps.index("install_swift__swiftly_check"))
+        for start_status, stop_status in ((0, 0), (1, 5)):
+            with self.subTest(start_status=start_status, stop_status=stop_status):
+                result, trace = self.run_warmup_tasks(start_status=start_status, stop_status=stop_status)
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 0, output)
+                self.assertEqual(trace[:2], ["timer", "start"])
+                self.assertIn("--collect", trace)
+                self.assertIn("--uid=ubuntu", trace)
+                self.assertIn("--working-directory=/", trace)
+                self.assertIn("--property=RuntimeMaxSec=45s", trace)
+                self.assertEqual(trace[-3:], ["/home/ubuntu/.local/share/swiftly/bin/swift", "--version", "stop"])
+                self.assertLess(output.index("Warm up the Swift compiler"), output.index("Gather facts"))
+                self.assertLess(output.index("Gather facts"), output.index("Stop any remaining Swift compiler warm-up"))
+                self.assertLess(output.index("Stop any remaining Swift compiler warm-up"), output.index("Swift verification reached"))
+
+    def test_ineligible_sessions_skip_warming_the_compiler(self):
+        for arguments, variables in (
+            ((), {"bench_builder": True}),
+            ((), {"bench_session_image": {"mode": "builder"}}),
+            ((), {"bench_additional_swift_toolchains": ["6.8.1"]}),
+            (("--tags", "install_swift"), {}),
+            (("--tags", "verify"), {}),
+            (("--skip-tags", "verify"), {}),
+            (("--check",), {}),
+        ):
+            with self.subTest(arguments=arguments, variables=variables):
+                result, trace = self.run_warmup_tasks(*arguments, **variables)
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 0, output)
+                self.assertEqual(trace, ["timer"], output)
+
+    def test_resume_stops_a_leftover_warmup_without_starting_one(self):
+        for stop_status in (0, 5):
+            with self.subTest(stop_status=stop_status):
+                result, trace = self.run_warmup_tasks("--tags", "verify", bench_new_session=False, stop_status=stop_status)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(trace, ["timer", "stop"])
+
+    def test_warmup_cannot_bypass_a_failed_timer_check_or_stop(self):
+        result, trace = self.run_warmup_tasks(timer_state="inactive")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(trace, ["timer"])
+        result, trace = self.run_warmup_tasks(stop_status=1)
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertEqual(trace[-1], "stop")
+        self.assertNotIn("Swift verification reached", output)
+
     def install_working_compiler(self):
         for executable in ("clang", "swift-package", "swiftc"):
             self.executable(self.toolchain / executable, "exit 0")

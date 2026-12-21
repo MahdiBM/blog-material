@@ -21,6 +21,8 @@ aws_profile := mahdibm-materials
 
 aws = aws $(1) --profile $(aws_profile)
 uv := uv --directory $(ansible_directory)
+terraform_terminal = source ./infra/scripts/lib/terminal.sh; \
+	supports_color 1 || export TF_CLI_ARGS="-no-color $${TF_CLI_ARGS:-}" NO_COLOR=1
 
 export ANSIBLE_EXECUTABLE := $(shell command -v bash)
 # Waiting on https://github.com/ansible/ansible/pull/88033:
@@ -49,7 +51,8 @@ $(collections_stamp): $(addprefix $(ansible_directory)/,uv.lock pyproject.toml .
 session-init: $(session_stamp)
 
 $(session_stamp): $(terraform_directory)/.terraform.lock.hcl $(wildcard $(terraform_directory)/*.tf $(terraform_directory)/modules/constants/*.tf) .mise.toml mise.lock | plugin-cache
-	terraform -chdir=$(terraform_directory) init -input=false -lockfile=readonly $(if $(filter session-init,$(MAKECMDGOALS)),$(ARGS))
+	@$(terraform_terminal); \
+		terraform -chdir=$(terraform_directory) init -input=false -lockfile=readonly $(if $(filter session-init,$(MAKECMDGOALS)),$(ARGS))
 	@touch $@
 
 install:
@@ -81,19 +84,24 @@ $(session_commands) $(playbook_commands) bootstrap unbootstrap:
 check: check-terraform check-ansible
 
 check-terraform: plugin-cache
-	terraform -chdir=$(terraform_directory) fmt -check -recursive
-	tflint --init --config=$(tflint_config)
-	TF_DATA_DIR=$(session_check_data_directory) terraform -chdir=$(terraform_directory) init -backend=false -input=false -lockfile=readonly
-	TF_DATA_DIR=$(session_check_data_directory) terraform -chdir=$(terraform_directory) validate -no-color
-	TF_WORKSPACE=default TF_DATA_DIR=$(session_check_data_directory) terraform -chdir=$(terraform_directory) test -no-color
-	TF_WORKSPACE=arm.1-west TF_DATA_DIR=$(session_check_data_directory) terraform -chdir=$(terraform_directory) test -no-color
-	TF_DATA_DIR=$(session_check_data_directory) tflint --no-color --chdir=$(terraform_directory) --config=$(tflint_config) $(ARGS)
-	TF_DATA_DIR=$(bootstrap_check_data_directory) terraform -chdir=$(bootstrap_directory) init -backend=false -input=false -lockfile=readonly
-	TF_DATA_DIR=$(bootstrap_check_data_directory) terraform -chdir=$(bootstrap_directory) validate -no-color
-	TF_DATA_DIR=$(bootstrap_check_data_directory) terraform -chdir=$(bootstrap_directory) test -no-color
+	@$(terraform_terminal); \
+		terraform -chdir=$(terraform_directory) fmt -check -recursive; \
+		tflint --init --config=$(tflint_config); \
+		export TF_DATA_DIR="$(session_check_data_directory)"; \
+		terraform -chdir=$(terraform_directory) init -backend=false -input=false -lockfile=readonly; \
+		terraform -chdir=$(terraform_directory) validate; \
+		TF_WORKSPACE=default terraform -chdir=$(terraform_directory) test; \
+		TF_WORKSPACE=arm.1-west terraform -chdir=$(terraform_directory) test; \
+		tflint --chdir=$(terraform_directory) --config=$(tflint_config) $(ARGS)
+	@$(terraform_terminal); \
+		export TF_DATA_DIR="$(bootstrap_check_data_directory)"; \
+		terraform -chdir=$(bootstrap_directory) init -backend=false -input=false -lockfile=readonly; \
+		terraform -chdir=$(bootstrap_directory) validate; \
+		terraform -chdir=$(bootstrap_directory) test
 	@./infra/scripts/check-bootstrap-graph.sh $(call shell_quote,$(bootstrap_directory)) \
 		$(call shell_quote,$(bootstrap_check_data_directory))
-	TF_DATA_DIR=$(bootstrap_check_data_directory) tflint --no-color --chdir=$(bootstrap_directory) --config=$(tflint_config) $(ARGS)
+	@$(terraform_terminal); \
+		TF_DATA_DIR=$(bootstrap_check_data_directory) tflint --chdir=$(bootstrap_directory) --config=$(tflint_config) $(ARGS)
 
 check-ansible: ansible-dependencies
 	ANSIBLE_CONFIG="$(CURDIR)/ansible.cfg" $(uv) run --locked ansible-lint inventory roles tasks $(ARGS)

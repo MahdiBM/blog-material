@@ -20,9 +20,10 @@
             alerts_retry: make bootstrap
 
         - name: Read eligible zones for the builders
-          ansible.builtin.import_tasks: ../tasks/read-machine-offerings.yml
+          ansible.builtin.import_tasks: ../tasks/read-machine-data.yml
           vars:
-            machine_offerings_instance_type: "{{ candidates | join(',') }}"
+            machine_reads: [offerings, subnets]
+            instance_types: "{{ candidates }}"
 
         - name: Choose a builder for each architecture
           ansible.builtin.set_fact:
@@ -59,8 +60,9 @@
             machine: "{{ machines_descriptions.stdout | from_json | selectattr('type', 'equalto', item.value) | first | default({}) }}"
 
         - name: Read regional Linux On-Demand rates
-          ansible.builtin.import_tasks: ../tasks/read-on-demand-prices.yml
+          ansible.builtin.import_tasks: ../tasks/read-machine-data.yml
           vars:
+            machine_reads: [on_demand]
             instance_types: "{{ image_builders.values() | list }}"
 
         - name: Read regional disk and IPv4 rates

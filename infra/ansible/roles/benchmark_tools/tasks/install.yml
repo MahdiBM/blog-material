@@ -1,8 +1,8 @@
 ---
 - name: install | Copy set-perf-mode script
-  ansible.builtin.copy:
-    src: files/set-perf-mode.sh
-    dest: /usr/bin/set-perf-mode
+  community.general.write_binary_file:
+    path: /usr/bin/set-perf-mode
+    content: "{{ lookup('community.general.binary_file', role_path ~ '/files/set-perf-mode.sh') }}"
     owner: root
     group: root
     mode: "u=rwx,g=rx,o=rx"
@@ -10,9 +10,14 @@
     - set_perf_mode
 
 - name: install | Install set-perf-mode service unit
-  ansible.builtin.copy:
-    dest: /etc/systemd/system/set-perf-mode.service
-    content: |
+  community.general.write_binary_file:
+    path: /etc/systemd/system/set-perf-mode.service
+    content: "{{ benchmark_tools_set_perf_mode_service | b64encode }}"
+    owner: root
+    group: root
+    mode: "u=rw,g=r,o=r"
+  vars:
+    benchmark_tools_set_perf_mode_service: |
       [Unit]
       Description=Apply performance mode for benchmarks
       After=basic.target
@@ -26,9 +31,6 @@
 
       [Install]
       WantedBy=multi-user.target
-    owner: root
-    group: root
-    mode: "u=rw,g=r,o=r"
   tags:
     - set_perf_mode
 
@@ -41,9 +43,9 @@
     - set_perf_mode
 
 - name: install | Copy run-with-priority script
-  ansible.builtin.copy:
-    src: files/run-with-priority.sh
-    dest: /usr/bin/run-with-priority
+  community.general.write_binary_file:
+    path: /usr/bin/run-with-priority
+    content: "{{ lookup('community.general.binary_file', role_path ~ '/files/run-with-priority.sh') }}"
     owner: root
     group: root
     mode: "u=rwx,g=rx,o=rx"
@@ -51,9 +53,9 @@
     - run_with_priority
 
 - name: install | Copy reserve-benchmark-cpus script
-  ansible.builtin.copy:
-    src: files/reserve-benchmark-cpus.sh
-    dest: /usr/bin/reserve-benchmark-cpus
+  community.general.write_binary_file:
+    path: /usr/bin/reserve-benchmark-cpus
+    content: "{{ lookup('community.general.binary_file', role_path ~ '/files/reserve-benchmark-cpus.sh') }}"
     owner: root
     group: root
     mode: "u=rwx,g=rx,o=rx"
@@ -61,9 +63,14 @@
     - cpu_reservation
 
 - name: install | Install reserve-benchmark-cpus service unit
-  ansible.builtin.copy:
-    dest: /etc/systemd/system/reserve-benchmark-cpus.service
-    content: |
+  community.general.write_binary_file:
+    path: /etc/systemd/system/reserve-benchmark-cpus.service
+    content: "{{ benchmark_tools_reserve_benchmark_cpus_service | b64encode }}"
+    owner: root
+    group: root
+    mode: "u=rw,g=r,o=r"
+  vars:
+    benchmark_tools_reserve_benchmark_cpus_service: |
       [Unit]
       Description=Reserve every CPU but 0 for the SSH user's benchmarks
       After=basic.target
@@ -75,9 +82,6 @@
 
       [Install]
       WantedBy=multi-user.target
-    owner: root
-    group: root
-    mode: "u=rw,g=r,o=r"
   tags:
     - cpu_reservation
 

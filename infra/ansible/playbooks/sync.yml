@@ -270,10 +270,12 @@
       when: sync_new_paths | length > 0 or sync_pending_fingerprints | length > 0
 
     - name: Record the synced snapshot
-      ansible.builtin.copy:
-        dest: "{{ sync_record_path }}"
-        content: |
+      community.general.write_binary_file:
+        path: "{{ sync_record_path }}"
+        content: "{{ sync_record_content | b64encode }}"
+        mode: "u=rw,g=r,o=r"
+      vars:
+        sync_record_content: |
           commit={{ snapshot_commit }}
           dirty={{ snapshot_dirty | lower }}
           synced_at={{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}
-        mode: "u=rw,g=r,o=r"

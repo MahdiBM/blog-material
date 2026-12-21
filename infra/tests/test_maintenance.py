@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import shlex
 import signal
 import subprocess
@@ -13,6 +14,7 @@ from pathlib import Path
 from unittest.mock import ANY, call, patch
 
 from infra.ansible import maintenance, session
+from infra.ansible.playbooks.filter_plugins import terminal
 
 
 CONTEXT = {"account": "123456789012", "region": "us-east-2", "profile": "test"}
@@ -52,13 +54,15 @@ class MaintenanceTests(unittest.TestCase):
             SESSIONS=infra / ".sessions", LOCKS=infra / ".sessions/.locks",
         ))
         self.enterContext(patch.dict(os.environ, TF_CLI_ARGS="", TF_CLI_ARGS_apply="", TF_CLI_ARGS_destroy=""))
+        self.enterContext(patch.object(terminal, "PALETTE", {}))
         self.out = self.enterContext(redirect_stdout(io.StringIO()))
         self.err = self.enterContext(redirect_stderr(io.StringIO()))
         self.images = self.enterContext(patch.object(session, "Images", autospec=True)).return_value
         self.images.state.return_value = {"pending": {}}
         self.images.plan.return_value = plan()
         self.images.begin.side_effect = self.reserve
-        self.images.retire.return_value = self.images.recover.return_value = None
+        self.images.retire.return_value = plan()
+        self.images.recover.return_value = None
         self.rates = self.enterContext(patch.object(session, "read_playbook_result", return_value=RATES))
         self.enterContext(patch.object(session, "prepare"))
         self.enterContext(patch.object(session, "check_bootstrap"))
@@ -96,11 +100,15 @@ class MaintenanceTests(unittest.TestCase):
         (session.INFRA / "config.local.json").write_text('{"bootstrap":{"alerts_email":"test@example.org"}}')
         self.rates.side_effect = [CONTEXT, RATES]
         initial = plan("x86_64", "arm64")
-        self.images.plan.side_effect = [initial, plan()]
+        final = plan(active={"x86_64": "ami-x86_64", "arm64": "ami-arm64"})
+        final["retained_snapshot_bytes"] = {"x86_64": 11 * 1024**3, "arm64": 10 * 1024**3}
+        self.images.plan.side_effect = [initial, final]
         with patch.object(subprocess, "run"), patch.object(session, "build_images") as build:
             session.run("bootstrap", ["--", "-auto-approve"])
         build.assert_called_once_with(self.images, CONTEXT, initial, RATES["builders"], "self-ip")
         self.images.retire.assert_not_called()
+        self.assertIn("~$1.0500/month for 21.00 GiB measured", self.out.getvalue())
+        self.assertNotIn("$0 build cost", self.out.getvalue())
 
     def test_unbootstrap_does_not_need_launch_configuration(self):
         bootstrap = session.TERRAFORM / "bootstrap"
@@ -143,8 +151,8 @@ class MaintenanceTests(unittest.TestCase):
                 self.play.assert_called_once_with("check-bootstrap", [], bootstrap_action="unbootstrap")
                 self.images.plan.assert_called_once_with(destroy=True)
                 initial, destroy = commands.call_args_list
-                self.assertEqual(initial.args[0], ["terraform", "init", "-input=false", "-lockfile=readonly"])
-                self.assertEqual(destroy.args[0], ["terraform", "destroy"])
+                self.assertEqual(initial.args[0], ["terraform", "init", "-no-color", "-input=false", "-lockfile=readonly"])
+                self.assertEqual(destroy.args[0], ["terraform", "destroy", "-no-color"])
                 self.assertEqual(destroy.kwargs["cwd"], bootstrap)
                 env = destroy.kwargs["env"]
                 self.assertEqual(env["TF_VAR_alerts_email"], "unbootstrap@destroy.invalid")
@@ -162,9 +170,52 @@ class MaintenanceTests(unittest.TestCase):
         self.images.begin.assert_not_called()
         self.rates.assert_called_once()
         self.assertEqual(self.rates.call_args.kwargs["image_architectures"], [])
+        self.assertEqual(self.out.getvalue().count("BENCHMARK AMIs"), 1)
         self.assertIn("$0 build cost", self.out.getvalue())
         self.assertIn("~$0.6500/month for 13.00 GiB measured", self.out.getvalue())
         self.assertNotIn("checkip", self.out.getvalue())
+
+    @patch.dict("os.environ", {"TERM": "xterm-256color", "NO_COLOR": ""})
+    def test_preview_distinguishes_replacements_prices_limits_and_open_ssh(self):
+        current = plan("arm64", active={"x86_64": "ami-keep", "arm64": "ami-old"}, delete=["ami-old"])
+        current["reasons"] = ["arm64 · The arm64 setup inputs changed (roles/benchmark_tools/tasks/install.yml)."]
+        current["snapshots"] = ["snap-old"]
+        rates = {**RATES, "disk_hourly_usd": "0.0017"}
+        ranges = "192.0.2.1/32,::/0"
+        maintenance.preview(CONTEXT, current, rates, ranges)
+        palette = terminal.bench_palette(True, "dark")
+        with patch.object(terminal, "PALETTE", palette), redirect_stdout(io.StringIO()) as colored:
+            maintenance.preview(CONTEXT, current, rates, ranges)
+            output = colored.getvalue()
+            self.assertTrue(output.startswith(terminal.bench_heading("BENCHMARK AMIs · 123456789012 · us-east-2")))
+            self.assertIn(terminal.bench_color("arm64", "cyan") + " · The arm64 setup inputs changed", output)
+        self.assertEqual(re.sub(r"\033\[[0-9;]+m", "", output), self.out.getvalue())
+        for role, text in (
+            ("purple", "x86_64"), ("success", "keep"), ("warning", "replace"), ("error", "Remove"),
+            ("value", "ami-old"), ("value", "snap-old"), ("value", "c7g.large"), ("price", "$0.0790/h"),
+            ("price", "~$1.1000/month"), ("limit", "~$1.6000/month"),
+            ("value", "192.0.2.1/32"), ("error", "::/0"), ("warning", "WARNING:"),
+        ):
+            self.assertIn(f"\033[1;{palette[role]}m{text}\033[0m", output)
+
+    @patch.dict("os.environ", {"TERM": "xterm-256color", "NO_COLOR": ""})
+    def test_builder_announcements_color_the_complete_quoted_commands(self):
+        folder = session.INFRA / "with spaces"
+        folder.mkdir()
+        with patch.object(tempfile, "tempdir", str(folder)):
+            logs = {arch: self.enterContext(session.BuilderLog(arch, threading.Event())) for arch in ATTEMPTS}
+        with patch.object(terminal, "PALETTE", terminal.bench_palette(True, "light")):
+            session.announce_builders(logs)
+            session.announce_builders({"arm64": logs["arm64"]})
+            output = self.out.getvalue()
+            building = terminal.bench_color("Building", "progress")
+            x86 = terminal.bench_color("x86_64", "purple")
+            arm = terminal.bench_color("arm64", "cyan")
+            self.assertIn(f"{building} {x86} and {arm} AMIs in parallel...", output)
+            self.assertIn(f"{building} the {arm} AMI...", output)
+            for log in logs.values():
+                command = f"tail -F -n10 {shlex.quote(str(log.path))}"
+                self.assertIn("  " + terminal.bench_color(command, "command"), output.splitlines())
 
     def test_deletion_requires_consent_even_when_no_builder_runs(self):
         retiring = plan(destroy=True, delete=["ami-old"])
@@ -220,7 +271,12 @@ class MaintenanceTests(unittest.TestCase):
     def test_setups_and_captures_overlap_and_retirement_waits_for_both_publications(self):
         initial = plan("x86_64", "arm64", active={"x86_64": "ami-old"}, delete=["ami-old"])
         retiring = plan(active={"x86_64": "ami-x86_64", "arm64": "ami-arm64"}, delete=["ami-old"])
+        retiring["snapshots"] = ["snap-arm64", "snap-old", "snap-x86_64"]
         self.images.plan.side_effect = [initial, retiring]
+        final = plan(active=retiring["active"])
+        final["snapshots"] = ["snap-arm64", "snap-x86_64"]
+        final["retained_snapshot_bytes"] = {"x86_64": 7 * 1024**3, "arm64": 6 * 1024**3}
+        self.images.retire.return_value = final
         setup, capture = threading.Barrier(2, timeout=5), threading.Barrier(2, timeout=5)
         prefix = "Building x86_64 and arm64 AMIs in parallel...\nYou can follow each builder’s output in another terminal:\n"
 
@@ -251,6 +307,13 @@ class MaintenanceTests(unittest.TestCase):
         self.assertIn("~5 min running and ~13 min stopped", output)
         self.assertIn("~$1.1000/month for 22 GiB estimated", output)
         self.assertNotIn("checkip", output)
+        self.rates.assert_called_once()
+        summary = output.rsplit("AMI ready ·", 1)[1]
+        self.assertIn("arm64 · ami-arm64 · keep", summary)
+        self.assertIn("x86_64 · ami-x86_64 · keep", summary)
+        self.assertIn("Current root snapshots · snap-arm64, snap-x86_64", summary)
+        self.assertIn("~$0.6500/month for 13.00 GiB measured", summary)
+        self.assertNotIn("$0 build cost", summary)
 
     def test_a_successful_builder_publishes_while_its_sibling_is_in_setup_and_survives_a_retry(self):
         for slow, fast in (("arm64", "x86_64"), ("x86_64", "arm64")):
@@ -616,7 +679,7 @@ assert sys.stdin.read() == ""
 
         def delete_workspace(command, *, cwd, env, check):
             self.play.assert_called_once_with("down", [], BUILDER, log=None, bench_preflight_only=False)
-            self.assertEqual(command, ["terraform", "workspace", "delete", BUILDER])
+            self.assertEqual(command, ["terraform", "workspace", "delete", "-no-color", BUILDER])
             self.assertEqual(cwd, session.TERRAFORM)
             self.assertTrue(check)
             self.assertEqual(env["TF_WORKSPACE"], "default")

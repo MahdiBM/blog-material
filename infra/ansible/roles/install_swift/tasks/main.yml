@@ -29,6 +29,10 @@
   ansible.builtin.import_tasks: advisory.yml
   when: not bench_builder
 
+- name: Finish the Swift compiler warm-up
+  ansible.builtin.import_tasks: stop-warmup.yml
+  when: setup_swift_warmup is defined and setup_swift_warmup is not skipped
+
 - name: Read the installed Swiftly version
   ansible.builtin.command:
     argv: ["{{ install_swift__swiftly_bin_dir }}/swiftly", --version]

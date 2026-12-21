@@ -13,12 +13,14 @@ from decimal import Decimal
 
 if __package__:
     from .options import stderr_text
-    from .playbooks.filter_plugins.machines import additional_prices, bench_usd, positive_price
+    from .playbooks.filter_plugins.machines import additional_prices, architecture_color, bench_usd, hourly_price, positive_price
     from .playbooks.filter_plugins.session_ownership import builder_workspace_arch, builder_workspace_id
+    from .playbooks.filter_plugins.terminal import bench_color, bench_heading, bench_message, bench_ssh_ranges
 else:
     from options import stderr_text
-    from playbooks.filter_plugins.machines import additional_prices, bench_usd, positive_price
+    from playbooks.filter_plugins.machines import additional_prices, architecture_color, bench_usd, hourly_price, positive_price
     from playbooks.filter_plugins.session_ownership import builder_workspace_arch, builder_workspace_id
+    from playbooks.filter_plugins.terminal import bench_color, bench_heading, bench_message, bench_ssh_ranges
 
 
 ESTIMATED_RUN_MINUTES = 5
@@ -74,17 +76,29 @@ def confirm(prompt, answer=""):
         raise MaintenanceError("AMI changes cancelled.")
 
 
-def preview(context, plan, rates, ssh_ip):
+def preview(context, plan, rates, ssh_ip, *, after_build=False):
     actions = plan["build"]
-    lines = [f"Benchmark AMIs · {context['account']} · {context['region']}"]
-    lines.extend(f"  {reason}" for reason in plan["reasons"])
+    labels = {arch: bench_color(arch, architecture_color(arch)) for arch in plan["sources"] | plan["active"]}
+    lines = [bench_heading(f"BENCHMARK AMIs · {context['account']} · {context['region']}")]
+    for reason in plan["reasons"]:
+        arch, separator, detail = reason.partition(" · ")
+        lines.append(f"  {labels.get(arch, arch)}{separator}{detail}")
     for arch, image_id in plan["active"].items():
-        lines.append(f"  {arch} · {image_id} · {'replace' if arch in actions else 'keep' if plan['sources'] else 'remove'}")
+        if arch in actions:
+            action = bench_color("replace", "warning")
+        elif plan["sources"]:
+            action = bench_color("keep", "success")
+        else:
+            action = bench_color("remove", "error")
+        lines.append(f"  {labels[arch]} · {bench_color(image_id, 'value')} · {action}")
     if plan["delete"]:
-        lines.append(f"  Remove {', '.join(plan['delete'])} and the associated project snapshots.")
+        images = ", ".join(bench_color(image_id, "value") for image_id in plan["delete"])
+        lines.append(f"  {bench_color('Remove', 'error')} {images} and the associated project snapshots.")
     if plan["snapshots"]:
-        lines.append(f"  Current root snapshots · {', '.join(plan['snapshots'])}")
+        snapshots = ", ".join(bench_color(snapshot, "value") for snapshot in plan["snapshots"])
+        lines.append(f"  Current root snapshots · {snapshots}")
     size = plan["root_volume_size_gib"]
+    volume = bench_color(f"{size} GiB", "value")
     if actions:
         disk, ip = additional_prices({"root_volume_size_gib": size, "additional_prices": rates}, datetime.now(UTC))
         if not disk or not ip:
@@ -94,21 +108,32 @@ def preview(context, plan, rates, ssh_ip):
             builder = rates["builders"][arch]
             hourly = Decimal(builder["hourly_price_usd"]) + disk + ip
             total += hourly
-            lines.append(f"  Build {arch} from {plan['sources'][arch]} on {builder['instance_type']} · {size} GiB · ${bench_usd(hourly)}/h")
+            source = bench_color(plan["sources"][arch], "value")
+            instance = bench_color(builder["instance_type"], "value")
+            price = bench_color(hourly_price(hourly), "price")
+            lines.append(f"  Build {labels[arch]} from {source} on {instance} · {volume} · {price}")
         if len(actions) == 2:
             lines.append("  Both builders will run in parallel.")
         build_cost = (total * ESTIMATED_RUN_MINUTES + disk * len(actions) * ESTIMATED_STOPPED_MINUTES) / 60
+        estimate = bench_color(f"~${bench_usd(build_cost)}", "price")
+        running = bench_color(f"~{ESTIMATED_RUN_MINUTES} min", "value")
+        stopped = bench_color(f"~{ESTIMATED_STOPPED_MINUTES} min", "value")
+        maximum = bench_color(f"~${bench_usd(total, maximum=True)}", "limit")
         lines.extend([
-            f"  Estimated build cost · ~${bench_usd(build_cost)} including disk and public IPv4",
-            f"  Per builder · ~{ESTIMATED_RUN_MINUTES} min running and ~{ESTIMATED_STOPPED_MINUTES} min stopped for image capture",
-            f"  If each builder runs until its one-hour deadline · ~${bench_usd(total, maximum=True)} total",
+            f"  Estimated build cost · {estimate} including disk and public IPv4",
+            f"  Per builder · {running} running and {stopped} stopped for image capture",
+            f"  If each builder runs until its one-hour deadline · {maximum} total",
             "  Retries, longer waits and snapshots kept during replacement can add costs.",
-            "  Builder SSH · only your public IPv4 address, looked up at https://checkip.amazonaws.com" if ssh_ip == "self-ip" else f"  Builder SSH · allow connections from {ssh_ip}",
         ])
-        if "0.0.0.0/0" in ssh_ip or "::/0" in ssh_ip:
-            lines.append("  WARNING: SSH will be open to the internet.")
-    else:
-        lines.append("  No images to build · $0 build cost")
+        if ssh_ip == "self-ip":
+            lookup = bench_color("https://checkip.amazonaws.com", "value")
+            lines.append(f"  Builder SSH · only your public IPv4 address, looked up at {lookup}")
+        else:
+            lines.append(f"  Builder SSH · allow connections from {bench_ssh_ranges(ssh_ip)}")
+            if "0.0.0.0/0" in ssh_ip or "::/0" in ssh_ip:
+                lines.append("  " + bench_message("WARNING: SSH will be open to the internet."))
+    elif not after_build:
+        lines.append(f"  No images to build · {bench_color('$0', 'price')} build cost")
     if plan["sources"]:
         snapshot = positive_price(rates.get("snapshot"))
         if not snapshot and actions:
@@ -118,17 +143,18 @@ def preview(context, plan, rates, ssh_ip):
             measured = Decimal(sum(retained.values())) / 1024**3
             missing = len(plan["sources"]) - len(retained)
             estimated = missing * min(size, ESTIMATED_SNAPSHOT_GIB)
-            storage = bench_usd(snapshot * (measured + estimated))
+            storage = bench_color(f"~${bench_usd(snapshot * (measured + estimated))}/month", "price")
             amounts = []
             if retained:
-                amounts.append(f"{measured:.2f} GiB measured")
+                amounts.append(bench_color(f"{measured:.2f} GiB", "value") + " measured")
             if missing:
-                amounts.append(f"{estimated} GiB estimated")
-            lines.append(f"  Two snapshots · ~${storage}/month for {' + '.join(amounts)}")
+                amounts.append(bench_color(f"{estimated} GiB", "value") + " estimated")
+            lines.append(f"  Two snapshots · {storage} for {' + '.join(amounts)}")
             if missing:
-                lines.append(f"  If both disks fill up · ~${bench_usd(snapshot * size * 2)}/month at {size} GiB each")
+                full = bench_color(f"~${bench_usd(snapshot * size * 2)}/month", "limit")
+                lines.append(f"  If both disks fill up · {full} at {volume} each")
         else:
-            lines.append("  AWS still charges for snapshot storage. The regional price is unavailable.")
+            lines.append("  AWS still charges for snapshot storage. " + bench_color("The regional price is unavailable.", "warning"))
     print("\n".join(lines), flush=True)
 
 

@@ -494,9 +494,69 @@ class ImageTests(unittest.TestCase):
     def test_missing_project_images_require_bootstrap_before_launch(self):
         with self.assertRaisesRegex(ami.ImageError, "Run `make bootstrap`"):
             self.images.select(ARM)
-        self.assertEqual(self.source_reads, [X86, ARM])
+        self.assertCountEqual(self.source_reads, [X86, ARM])
         self.assertEqual(self.mutations, [])
         self.assertFalse(self.images.record.exists())
+
+    def test_selection_overlaps_reads_for_both_architectures(self):
+        self.publish()
+        arm = self.publish(ARM, ARM_BUILD_ID)
+        before = self.images.record.read_bytes()
+        self.mutations.clear()
+        self.source_reads.clear()
+        batches = {
+            "inventory": threading.Barrier(3, timeout=5),
+            "permissions": threading.Barrier(4, timeout=5),
+            "parameters": threading.Barrier(2, timeout=5),
+            "canonical": threading.Barrier(2, timeout=5),
+        }
+        requests = []
+
+        def read(service, action, *args, mutation=False):
+            if action.endswith("-attribute"):
+                batch = "permissions"
+            elif action == "get-parameter":
+                batch = "parameters"
+            elif action == "describe-images" and "--image-ids" in args:
+                batch = "canonical"
+            else:
+                batch = "inventory"
+            with self.aws_lock:
+                requests.append(batch)
+            batches[batch].wait()
+            return self.aws(service, action, *args, mutation=mutation)
+
+        with patch.object(self.images, "aws", side_effect=read):
+            self.assertEqual(self.images.select(ARM)["id"], arm["image_id"])
+        self.assertEqual(requests, ["inventory"] * 3 + ["permissions"] * 4 + ["parameters"] * 2 + ["canonical"] * 2)
+        self.assertCountEqual(self.source_reads, [X86, ARM])
+        self.assertEqual(self.images.record.read_bytes(), before)
+        self.assertEqual(self.mutations, [])
+
+    def test_selection_reports_permission_errors_in_record_order(self):
+        x86 = self.publish()
+        arm = self.publish(ARM, ARM_BUILD_ID)
+        before = self.images.record.read_bytes()
+        self.mutations.clear()
+        self.source_reads.clear()
+        x86_checked = threading.Event()
+        failure = ami.AwsError("describe-snapshot-attribute", ACCOUNT, REGION, "connection dropped")
+
+        def read(service, action, *args, mutation=False):
+            if action == "describe-image-attribute" and args[1] == x86["image_id"]:
+                x86_checked.set()
+                return {"LaunchPermissions": [{"Group": "all"}]}
+            if action == "describe-snapshot-attribute" and args[1] == arm["snapshot_id"]:
+                self.assertTrue(x86_checked.wait(5))
+                raise failure
+            return self.aws(service, action, *args, mutation=mutation)
+
+        with patch.object(self.images, "aws", side_effect=read), self.assertRaises(ami.AwsError) as raised:
+            self.images.select(X86)
+        self.assertIs(raised.exception, failure)
+        self.assertEqual(self.source_reads, [])
+        self.assertEqual(self.images.record.read_bytes(), before)
+        self.assertEqual(self.mutations, [])
 
     def test_both_architectures_must_be_current_before_using_either_image(self):
         self.publish()
@@ -588,11 +648,14 @@ class ImageTests(unittest.TestCase):
         self.publish()
         self.publish(ARM, "eeda00000000")
         self.assertEqual(self.images.plan()["build"], [])
+        self.images.select(X86)
         self.defaults["install_swift__swiftly_sha256"][ARM] = "a" * 64
         self.write_swift_defaults()
         plan = self.images.plan()
         self.assertEqual(plan["build"], [ARM])
         self.assertEqual(plan["inputs"][ARM]["swiftly_sha256"], "a" * 64)
+        with self.assertRaisesRegex(ami.ImageError, "arm64.*Swift pins"):
+            self.images.select(X86)
 
     def test_swift_and_swiftly_pins_stale_both_architectures(self):
         before = {arch: ami.fingerprints(self.infra, arch)["hash"] for arch in SOURCES}
@@ -1018,8 +1081,14 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(retry["active"], expected)
         self.assertEqual(retry["build"], [])
         self.snapshot_failure = False
-        self.images.retire(retry)
+        self.snapshots[new_x86["snapshot_id"]]["FullSnapshotSizeInBytes"] = 7 * 1024**3
+        self.snapshots[new_arm["snapshot_id"]]["FullSnapshotSizeInBytes"] = 6 * 1024**3
+        final = self.images.retire(retry)
 
+        self.assertEqual(final["active"], expected)
+        self.assertEqual(final["delete"], [])
+        self.assertCountEqual(final["snapshots"], self.snapshots)
+        self.assertEqual(final["retained_snapshot_bytes"], {X86: 7 * 1024**3, ARM: 6 * 1024**3})
         for arch, entry in ((X86, new_x86), (ARM, new_arm)):
             self.assertEqual(self.images.select(arch)["id"], entry["image_id"])
         self.assertCountEqual(self.owned_images, expected.values())

@@ -39,6 +39,11 @@ for fragment in json.loads(os.environ["TEST_AWS_ARGUMENTS"]).get(operation, []):
 if operation not in responses:
     sys.exit("Unexpected AWS call: " + operation)
 response = responses[operation]
+if operation == "get-parameter":
+    parameter = sys.argv[sys.argv.index("--name") + 1]
+    response = response[parameter.split("/current/")[1].split("/")[0]]
+if operation == "describe-images by ID":
+    response = response[sys.argv[sys.argv.index("--image-ids") + 1]]
 if "--quota-code" in sys.argv and isinstance(response, dict):
     quota_code = sys.argv[sys.argv.index("--quota-code") + 1]
     response = response.get(quota_code, response)
@@ -57,6 +62,153 @@ CAPACITY_ERROR = (
     "Error: creating EC2 Instance: operation error EC2: RunInstances, "
     "exceeded maximum number of attempts, 3, api error Server.InsufficientInstanceCapacity: test 192.0.2.1"
 )
+
+
+class AwsReadTests(unittest.TestCase):
+    AWS = r"""#!/usr/bin/env bash
+
+set -Eeuo pipefail
+shopt -s nullglob
+IFS=$'\n\t'
+
+readonly workspace="${TEST_AWS_DIRECTORY:?missing AWS test directory}"
+printf '%s\0' "$@" > "$workspace/call-$$"
+
+if [[ -n ${AWS_PAGER-unset} || ${AWS_CLI_AUTO_PROMPT-} != off ]]; then
+  printf 'AWS CLI must run without paging or prompts.\n' >&2
+  exit 1
+fi
+
+if [[ ${TEST_AWS_BARRIER:?missing AWS test barrier setting} == 1 ]]; then
+  : > "$workspace/active-$$"
+  trap 'rm -f -- "$workspace/active-$$"' EXIT
+  readonly deadline=$((SECONDS + 5))
+  while :; do
+    active_calls=("$workspace"/active-*)
+    if (( ${#active_calls[@]} > 4 )); then
+      printf 'More than four concurrent AWS calls.\n' >&2
+      exit 1
+    fi
+    if [[ -f "$workspace/barrier" ]] || (( ${#active_calls[@]} == 4 )); then
+      : > "$workspace/barrier"
+      break
+    fi
+    if (( SECONDS >= deadline )); then
+      printf 'Expected four concurrent AWS calls.\n' >&2
+      exit 1
+    fi
+    sleep 0.01
+  done
+fi
+
+case "${4-}" in
+  denied)
+    printf 'fallback output\n'
+    printf 'AccessDenied\r\n' >&2
+    exit 254
+    ;;
+  missing)
+    printf 'An error occurred (ResourceNotFoundException)\n' >&2
+    exit 254
+    ;;
+  similar-error)
+    printf 'fallback output\n'
+    printf 'ResourceNotFoundException without an AWS error code\n' >&2
+    exit 254
+    ;;
+  stdout-error)
+    printf 'first error detail\n'
+    exit 2
+    ;;
+  *)
+    printf '%s\r\n\r\n' "${4-}"
+    ;;
+esac
+"""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        aws = self.root / "aws"
+        aws.write_text(self.AWS)
+        aws.chmod(0o700)
+
+    def run_batch(self, queries, *, barrier=False, **options):
+        return subprocess.run(
+            [ANSIBLE.parent / "scripts/aws-reads.sh"],
+            input=json.dumps({"queries": queries, **options}), text=True, capture_output=True, timeout=15,
+            env={
+                **os.environ,
+                "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
+                "TEST_AWS_DIRECTORY": str(self.root),
+                "TEST_AWS_BARRIER": "1" if barrier else "0",
+                "AWS_PAGER": "less",
+                "AWS_CLI_AUTO_PROMPT": "on",
+            },
+        )
+
+    def test_reads_overlap_and_stay_paired_with_their_requests(self):
+        queries = {
+            f"read-{index}": ["ec2", "describe-instances", "--region", f"test-{index}",
+                              "--filters", "Name=tag:Name,Values='with space\tand\nnewline'", "", "*"]
+            for index in range(8)
+        }
+
+        result = self.run_batch(queries, barrier=True)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            name: {"rc": 0, "stdout": command[3], "stderr": ""} for name, command in queries.items()
+        })
+        self.assertCountEqual(
+            [call.read_bytes().decode().split("\0")[:-1] for call in self.root.glob("call-*")],
+            queries.values(),
+        )
+
+    def test_rejects_invalid_commands_before_starting_any_reads(self):
+        for command in (["ec2", "run-instances"], ["iam", "describe-instances"], ["ec2", "describe-instances", 1]):
+            with self.subTest(command=command):
+                result = self.run_batch({"instances": ["ec2", "describe-instances"], "other": command})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Expected an AWS read for other.", result.stderr)
+                self.assertEqual(list(self.root.glob("call-*")), [])
+
+    def test_optional_and_missing_reads_keep_their_error_results(self):
+        result = self.run_batch({
+            "optional": ["pricing", "get-products", "--service-code", "denied"],
+            "missing": ["scheduler", "list-schedules", "--group-name", "missing"],
+        }, optional=["optional"], allow_missing=["missing"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "optional": {"rc": 254, "stdout": "fallback output", "stderr": "AccessDenied"},
+            "missing": {"rc": 254, "stdout": "", "stderr": "An error occurred (ResourceNotFoundException)"},
+        })
+
+    def test_reports_the_first_required_failure_in_query_order(self):
+        result = self.run_batch({
+            "optional": ["pricing", "get-products", "--service-code", "denied"],
+            "z-first": ["ec2", "describe-instances", "--region", "stdout-error"],
+            "a-second": ["iam", "get-role", "--role-name", "denied"],
+        }, optional=["optional"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stderr, "AWS ec2 describe-instances failed.\nfirst error detail\n")
+
+    def test_missing_requires_the_literal_aws_error_code(self):
+        result = self.run_batch({
+            "group": ["scheduler", "list-schedules", "--group-name", "similar-error"],
+        }, allow_missing=["group"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(
+            result.stderr,
+            "AWS scheduler list-schedules failed.\nResourceNotFoundException without an AWS error code\n",
+        )
+
+    def test_empty_batch(self):
+        result = self.run_batch({})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {})
+        self.assertEqual(list(self.root.glob("call-*")), [])
 
 
 class PreflightTests(unittest.TestCase):
@@ -79,7 +231,8 @@ class PreflightTests(unittest.TestCase):
             [
                 "ansible-playbook", "-i", "inventory/benchmark.yml", str(playbook),
                 "-e", json.dumps({"bench_terraform_dir": str(self.root), "bench_config_file": str(self.root / "config.json"),
-                                  "bench_ansible_dir": str(ANSIBLE), **variables}),
+                                  "bench_ansible_dir": str(ANSIBLE), "bench_aws_reads_script": str(ANSIBLE.parent / "scripts/aws-reads.sh"),
+                                  **variables}),
             ],
             cwd=ANSIBLE, text=True, capture_output=True,
             env={
@@ -229,8 +382,8 @@ class PreflightTests(unittest.TestCase):
         self.responses.update({
             "describe-images": {"Images": []}, "describe-snapshots": {"Snapshots": []},
             "describe-instances": {"Reservations": []},
-            "get-parameter": {"first": {"Parameter": {"Value": image_id}}, "then": {"Parameter": {"Value": arm["ImageId"]}}},
-            "describe-images by ID": {"first": {"Images": [image]}, "then": {"Images": [arm]}},
+            "get-parameter": {"amd64": {"Parameter": {"Value": image_id}}, "arm64": {"Parameter": {"Value": arm["ImageId"]}}},
+            "describe-images by ID": {image_id: {"Images": [image]}, arm["ImageId"]: {"Images": [arm]}},
         })
         self.expected_arguments.update({
             "get-parameter": ["us-east-2", "mahdibm-materials", f"/aws/service/canonical/ubuntu/server/{release}/stable/current/"],
@@ -874,6 +1027,59 @@ class PreflightTests(unittest.TestCase):
         self.responses["describe-alarms"] = ["mahdibm-materials-schedule-errors-test"]
         output = self.run_playbook(playbook, succeeds=False, up_market="on-demand", **variables)
         self.assertIn("choose a different `--name`", output)
+        self.responses.update({"describe-alarms": [], "describe-rule": {"error": "AccessDenied"}})
+        output = self.run_playbook(playbook, succeeds=False, up_market="spot", **variables)
+        self.assertIn("AWS events describe-rule failed.", output)
+        self.assertIn("AccessDenied", output)
+        self.run_playbook(playbook, succeeds=True, up_market="on-demand", **variables)
+        self.responses["list-schedules"] = {"error": "AccessDenied"}
+        output = self.run_playbook(playbook, succeeds=False, up_market="spot", **variables)
+        self.assertIn("AWS scheduler list-schedules failed.", output)
+        self.assertNotIn("AWS events describe-rule", output)
+
+    def test_new_launch_checks_all_machine_reads_before_image_selection(self):
+        email = "alerts@example.org"
+        policy_id, policy = self.bootstrap_alerts("123456789012", "us-east-2", email)
+        (self.root / "config.py").symlink_to(ANSIBLE / "config.py")
+        (self.root / "ami.py").write_text("raise SystemExit('Reached image selection')\n")
+        self.responses.update({
+            "get-topic-attributes": {"Attributes": {"Policy": json.dumps({**policy, "Id": policy_id})}},
+            "list-subscriptions-by-topic": [email],
+            "describe-instances": [], "describe-volumes": [], "list-schedules": [], "list-schedule-groups": [],
+            "describe-alarms": [], "describe-rule": {"error": "(ResourceNotFoundException)"},
+            "describe-vpcs": ["vpc-id"], "list-sessions": [4102444800],
+            "describe-instance-types": [{"type": "c7g.large", "architectures": ["arm64"], "burstable": False, "vcpus": 2}],
+            "describe-instance-type-offerings": ["c7g.large/us-east-2c"],
+            "describe-subnets": ["us-east-2c"], "get-service-quota": "8.0",
+            "get-products on-demand": price_list(("USE2-BoxUsage:c7g.large", "Hrs", "0.0723")),
+            "get-role": "role", "describe-spot-price-history": [{"type": "c7g.large", "zone": "us-east-2c", "price": "0.0305"}],
+        })
+        self.expected_arguments.update({
+            "describe-instance-type-offerings": ["us-east-2", "Name=instance-type,Values=c7g.large"],
+            "get-service-quota": ["us-east-2", "L-34B43A08"],
+            "get-products on-demand": ["us-east-1", "us-east-2", "c7g.large", "Linux", "OnDemand"],
+            "describe-spot-price-history": ["--instance-types", "c7g.large", "--start-time", "us-east-2"],
+        })
+
+        def launch():
+            return self.run_playbook(
+                "playbooks/up.yml", succeeds=False, session="test", bench_session_dir=str(self.root),
+                bench_ansible_dir=str(self.root), bench_options={"type": "c7g.large", "ssh_ip": "192.0.2.1/32"},
+            )
+
+        output = launch()
+        self.assertIn("Reached image selection", output)
+        self.assertNotIn("WARNING: Could not read", output)
+        self.assertNotIn("Reserve the session directory", output)
+        self.responses["get-service-quota"] = "1"
+        output = launch()
+        self.assertIn("c7g.large needs 2 vCPUs", output)
+        self.assertNotIn("Reached image selection", output)
+        self.responses["get-service-quota"] = {"error": "AccessDenied"}
+        self.responses["get-products on-demand"] = {"error": "No price access"}
+        output = launch()
+        self.assertIn("No price access", output)
+        self.assertNotIn("Reached image selection", output)
 
     def test_unconfirmed_termination_blocks_setup_but_allows_status(self):
         playbook = self.root / "schedule.yml"

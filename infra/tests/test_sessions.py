@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from infra.ansible import session
+from infra.ansible.playbooks.filter_plugins import terminal
 
 
 class SessionTests(unittest.TestCase):
@@ -529,18 +530,24 @@ class SessionTests(unittest.TestCase):
     def test_bootstrap_targets_pass_native_options_only_to_the_final_terraform_command(self):
         self.enterContext(patch.object(session, "read_playbook_result", return_value={}))
         self.enterContext(patch.object(session, "reconcile_images"))
-        native = ["-auto-approve", "-var-file", "file with spaces.tfvars", "--"]
+        native = ["-auto-approve", "-var-file", "file with spaces.tfvars"]
+        explicit = [*native, "-no-color"]
         for target, action in (("bootstrap", "apply"), ("unbootstrap", "destroy")):
-            with self.subTest(target=target):
-                self.commands.reset_mock()
-                session.run(target, [])
-                plain = [call.args[0] for call in self.commands.call_args_list]
-                self.assertEqual(plain[-1], ["terraform", action])
-                self.commands.reset_mock()
-                session.run(target, ["--", *native])
-                self.assertEqual([call.args[0] for call in self.commands.call_args_list], [
-                    *plain[:-1], ["terraform", action, *native],
-                ])
+            for palette, color_args in (({}, ["-no-color"]), ({"progress": "34"}, [])):
+                with self.subTest(target=target, color=bool(palette)), patch.object(terminal, "PALETTE", palette):
+                    self.commands.reset_mock()
+                    session.run(target, [])
+                    plain = [call.args[0] for call in self.commands.call_args_list]
+                    self.assertEqual(plain[-2:], [
+                        ["terraform", "init", *color_args, "-input=false", "-lockfile=readonly"],
+                        ["terraform", action, *color_args],
+                    ])
+                    for arguments, expected in ((native, [*color_args, *native]), (explicit, explicit)):
+                        self.commands.reset_mock()
+                        session.run(target, ["--", *arguments, "--"])
+                        self.assertEqual([call.args[0] for call in self.commands.call_args_list], [
+                            *plain[:-1], ["terraform", action, *expected, "--"],
+                        ])
 
     def test_missing_session_never_launches_implicitly(self):
         for target in ("up", "status", "extend", "sync", "ssh", "down"):

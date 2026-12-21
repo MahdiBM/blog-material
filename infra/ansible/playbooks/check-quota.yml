@@ -12,11 +12,18 @@
         - name: Read the AWS profile
           ansible.builtin.import_tasks: ../tasks/read-aws-profile.yml
 
+        - name: Read the project's instances and CPU allocations
+          ansible.builtin.import_tasks: ../tasks/read-machine-data.yml
+          vars:
+            machine_reads: [instances]
+
         - name: Count the project's pending and running instances
           ansible.builtin.import_tasks: ../tasks/read-project-usage.yml
 
         - name: Read the Standard quotas for Spot Instances and On-Demand Instances
-          ansible.builtin.include_tasks: ../tasks/read-vcpu-quota.yml
+          ansible.builtin.include_tasks: ../tasks/read-machine-data.yml
+          vars:
+            machine_reads: [quota]
           loop: "{{ bench_markets }}"
           loop_control:
             loop_var: quota_market
@@ -100,6 +107,12 @@
     - name: Check access to Spot Instances independently of quota increases
       block:
         - name: Read the service-linked role for Spot Instances
+          ansible.builtin.import_tasks: ../tasks/read-machine-data.yml
+          vars:
+            machine_reads: [spot_role]
+            ansible_callback_diy_runner_on_ok_msg: ""
+
+        - name: Verify access to the service-linked role for Spot Instances
           ansible.builtin.import_tasks: ../tasks/read-spot-role.yml
           vars:
             ansible_callback_diy_runner_on_ok_msg: ""

@@ -1,0 +1,72 @@
+---
+- name: read-machine-data | Read the requested EC2 availability, quota and pricing data
+  ansible.builtin.command:
+    argv: ["{{ bench_aws_reads_script }}"]
+    stdin: "{{ batch | to_json }}"
+  register: machine_data
+  changed_when: false
+  check_mode: false
+  vars:
+    batch:
+      queries: "{{ dict(machine_reads | zip(machine_reads | map('extract', machine_queries))) }}"
+      optional: "{{ ['quota', 'instances', 'spot_role', 'spot_prices'] + (['on_demand'] if pricing_optional | default(false) else []) }}"
+    machine_scope: ["--profile", "{{ bench_aws_profile }}", "--region", "{{ bench_region }}"]
+    machine_types: "{{ instance_types | join(',') }}"
+    machine_queries:
+      offerings: >-
+        {{ ['ec2', 'describe-instance-type-offerings'] + machine_scope +
+           ['--location-type', 'availability-zone', '--query', "InstanceTypeOfferings[].join('/', [InstanceType, Location])",
+            '--output', 'json'] + (['--filters', 'Name=instance-type,Values=' ~ machine_types] if instance_types else []) }}
+      subnets: >-
+        {{ ['ec2', 'describe-subnets'] + machine_scope +
+           ['--filters', 'Name=default-for-az,Values=true', 'Name=state,Values=available',
+            '--query', 'Subnets[].AvailabilityZone', '--output', 'json'] }}
+      quota: >-
+        {{ ['service-quotas', 'get-service-quota'] + machine_scope +
+           ['--service-code', 'ec2', '--quota-code', bench_standard_quota_codes[quota_market],
+            '--query', 'Quota.Value', '--output', 'text'] }}
+      instances: >-
+        {{ ['ec2', 'describe-instances'] + machine_scope +
+           ['--filters', bench_tag_filter, '--query', machine_instance_query, '--output', 'json'] }}
+      on_demand: >-
+        {{ ['pricing', 'get-products', '--profile', bench_aws_profile, '--region', bench_pricing_region,
+            '--service-code', 'AmazonEC2', '--filters', (pricing_filters + pricing_type_filter) | to_json, '--output', 'json'] }}
+      spot_role: >-
+        {{ ['iam', 'get-role', '--role-name', bench_spot_service_linked_role, '--query', 'Role.Arn',
+            '--output', 'text', '--profile', bench_aws_profile] }}
+      spot_prices: >-
+        {{ ['ec2', 'describe-spot-price-history'] + machine_scope + (['--instance-types'] + instance_types if instance_types else []) +
+           ['--product-descriptions', 'Linux/UNIX', 'Linux/UNIX (Amazon VPC)',
+            '--start-time', now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ'),
+            '--query', 'SpotPriceHistory[].{type: InstanceType, zone: AvailabilityZone, price: SpotPrice}', '--output', 'json'] }}
+    machine_instance_query: >-
+      Reservations[].Instances[].{id:InstanceId,state:State.Name,type:InstanceType,
+      market:InstanceLifecycle,cores:CpuOptions.CoreCount,threads:CpuOptions.ThreadsPerCore,
+      zone:Placement.AvailabilityZone,tags:Tags,root:RootDeviceName,
+      devices:BlockDeviceMappings[].{name:DeviceName,id:Ebs.VolumeId}}
+    pricing_type_filter: >-
+      {{ [{'Type': 'ANY_OF' if instance_types | length > 1 else 'TERM_MATCH', 'Field': 'instanceType', 'Value': machine_types}]
+         if instance_types else [] }}
+    pricing_filters:
+      - {Type: TERM_MATCH, Field: marketoption, Value: OnDemand}
+      - {Type: TERM_MATCH, Field: regionCode, Value: "{{ bench_region }}"}
+      - {Type: TERM_MATCH, Field: operatingSystem, Value: Linux}
+      - {Type: TERM_MATCH, Field: tenancy, Value: Shared}
+      - {Type: TERM_MATCH, Field: preInstalledSw, Value: NA}
+      - {Type: TERM_MATCH, Field: capacitystatus, Value: Used}
+      - {Type: TERM_MATCH, Field: licenseModel, Value: No License required}
+
+- name: read-machine-data | Record the requested machine data
+  ansible.builtin.set_fact:
+    bench_offer_zones: "{{ reads.offerings.stdout | bench_machine_zones(reads.subnets.stdout) if 'offerings' in reads else omit }}"
+    bench_vcpu_quotas: "{{ bench_vcpu_quotas | default({}) | combine({quota_market: quota_value}) if 'quota' in reads else omit }}"
+    bench_project_instances: "{{ reads.instances | default(omit) }}"
+    pricing_result: "{{ reads.on_demand | default(omit) }}"
+    bench_spot_prices: "{{ reads.spot_prices | default(omit) }}"
+    bench_spot_role: "{{ reads.spot_role | default(omit) }}"
+  vars:
+    reads: "{{ machine_data.stdout | from_json }}"
+    quota_value: >-
+      {{ reads.quota.stdout | int
+         if reads.quota.rc == 0 and reads.quota.stdout is match('^[0-9]+(?:[.]0+)?$')
+         else none }}

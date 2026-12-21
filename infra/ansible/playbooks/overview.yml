@@ -36,7 +36,9 @@
             label: "{{ item.key }}"
 
         - name: Read the current state of the project's instances
-          ansible.builtin.import_tasks: ../tasks/read-project-instances.yml
+          ansible.builtin.import_tasks: ../tasks/read-machine-data.yml
+          vars:
+            machine_reads: [instances]
 
         - name: Read the project's EBS volumes, including detached disks
           ansible.builtin.command:
@@ -76,9 +78,10 @@
             hardware_sessions: "{{ overview_inventory.sessions | dict2items | selectattr('value.instance_id', 'defined') | list }}"
 
         - name: Read current Spot prices for the saved instance types
-          ansible.builtin.import_tasks: ../tasks/read-spot-prices.yml
+          ansible.builtin.import_tasks: ../tasks/read-machine-data.yml
           vars:
-            spot_price_types: "{{ overview_spot_types }}"
+            machine_reads: [spot_prices]
+            instance_types: "{{ overview_spot_types }}"
           when: overview_spot_types | length > 0
 
     - name: Look up missing disk and public IPv4 prices
