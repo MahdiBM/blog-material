@@ -31,18 +31,18 @@ package struct VectorizedWithLookupTable {
                     from: bytes.extracting(droppingFirst: index), &byte1, &byte2, &byte3
                 )
 
-                let base64Values = bytesToBase64_vectorized(byte1, byte2, byte3)
+                let base64Values = bytesToBase64Vectorized(byte1, byte2, byte3)
 
-                let yellowCharacter = base64ValueToASCII_vectorizedLookupTable(
+                let yellowCharacter = base64ValueToASCIIVectorizedLookupTable(
                     base64Values.yellow, base64Lut: base64Lut
                 )
-                let greenCharacter = base64ValueToASCII_vectorizedLookupTable(
+                let greenCharacter = base64ValueToASCIIVectorizedLookupTable(
                     base64Values.green, base64Lut: base64Lut
                 )
-                let blueCharacter = base64ValueToASCII_vectorizedLookupTable(
+                let blueCharacter = base64ValueToASCIIVectorizedLookupTable(
                     base64Values.blue, base64Lut: base64Lut
                 )
-                let purpleCharacter = base64ValueToASCII_vectorizedLookupTable(
+                let purpleCharacter = base64ValueToASCIIVectorizedLookupTable(
                     base64Values.purple, base64Lut: base64Lut
                 )
 
@@ -62,7 +62,7 @@ package struct VectorizedWithLookupTable {
     }
 
     /// Receives 3 vectors of bytes, returns 4 vectors of base-64 values, each in range of 0 to 63.
-    func bytesToBase64_vectorized(
+    func bytesToBase64Vectorized(
         _ byte1: SIMDUInt8.Vector,
         _ byte2: SIMDUInt8.Vector,
         _ byte3: SIMDUInt8.Vector
@@ -127,7 +127,7 @@ package struct VectorizedWithLookupTable {
     /// | ASCII Characters | A ... Z      | a ... z       | 0 ... 9      |  +  |  /  |
     /// | ASCII Codes      | 65 ... 90    | 97 ... 122    | 48 ... 57    | 43  | 47  |
     /// Requires: `values` must be in range of 0 to 63. Higher values are invalid in Base64 encoding.
-    func base64ValueToASCII_vectorizedLookupTable(
+    func base64ValueToASCIIVectorizedLookupTable(
         _ values: SIMDUInt8.Vector,
         base64Lut: Span<UInt8>
     ) -> SIMDUInt8.Vector {
