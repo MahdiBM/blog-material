@@ -1,0 +1,97 @@
+---
+- name: provision | Update package cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: "{{ prepare_machine_apt_lock_timeout }}"
+  tags:
+    - packages
+    - update
+
+- name: provision | Announce the package upgrade
+  ansible.builtin.debug:
+    msg: "  {{ 'Upgrading' | bench_color('progress') }} packages…"
+  when: not ansible_check_mode
+  tags:
+    - packages
+    - update
+
+- name: provision | Upgrade all packages
+  ansible.builtin.apt:
+    upgrade: dist
+    autoremove: true
+    autoclean: true
+    lock_timeout: "{{ prepare_machine_apt_lock_timeout }}"
+  tags:
+    - packages
+    - update
+  register: prepare_machine_apt_upgrade_result
+  changed_when: prepare_machine_apt_upgrade_result.changed
+
+- name: provision | Install essential packages
+  ansible.builtin.apt:
+    name: "{{ prepare_machine_packages }}"
+    state: present
+    lock_timeout: "{{ prepare_machine_apt_lock_timeout }}"
+  tags:
+    - packages
+
+- name: provision | Configure the kernel for benchmarking
+  community.general.write_binary_file:
+    path: /etc/default/grub.d/99-nosmt-mitigations.cfg
+    content: "{{ prepare_machine_grub_config | b64encode }}"
+    owner: root
+    group: root
+    mode: "u=rw,g=r,o=r"
+  vars:
+    prepare_machine_grub_config: |
+      GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX {{ prepare_machine_kernel_parameters | join(' ') }}"
+  notify: Regenerate grub config so the kernel cmdline changes take effect
+  tags:
+    - benchmark_tuning
+
+- name: provision | Apply the pending GRUB changes
+  ansible.builtin.meta: flush_handlers
+  tags:
+    - benchmark_tuning
+
+- name: provision | Disable background services and timers that affect benchmarks
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: stopped
+    enabled: false
+    masked: true
+  loop: "{{ prepare_machine_masked_units }}"
+  register: prepare_machine_mask_result
+  failed_when:
+    - prepare_machine_mask_result is failed
+    - "'Could not find the requested service' not in (prepare_machine_mask_result.msg | default(''))"
+  tags:
+    - benchmark_tuning
+
+- name: provision | Disable ASLR and allow access to performance counters
+  ansible.posix.sysctl:
+    name: "{{ __setting.key }}"
+    value: "{{ __setting.value | string }}"
+    sysctl_file: /etc/sysctl.d/99-benchmarks.conf
+    sysctl_set: true
+    reload: false
+  loop: "{{ prepare_machine_sysctl_overwrite | dict2items }}"
+  loop_control:
+    loop_var: __setting
+  tags:
+    - benchmark_tuning
+
+- name: provision | Allow the benchmark user real-time priority and negative niceness
+  community.general.write_binary_file:
+    path: /etc/security/limits.d/90-benchmarks.conf
+    content: "{{ prepare_machine_login_limits | b64encode }}"
+    owner: root
+    group: root
+    mode: "u=rw,g=r,o=r"
+  vars:
+    prepare_machine_login_limits: |
+      {{ prepare_machine_benchmark_user }} - rtprio {{ prepare_machine_benchmark_rtprio }}
+      {{ prepare_machine_benchmark_user }} - nice {{ prepare_machine_benchmark_nice }}
+  tags:
+    - benchmark_tuning

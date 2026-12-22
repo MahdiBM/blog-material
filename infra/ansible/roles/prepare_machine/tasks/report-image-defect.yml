@@ -1,0 +1,13 @@
+---
+- name: report-image-defect | Record the confirmed image baseline failure for this instance
+  ansible.builtin.copy:
+    dest: "{{ bench_session_dir }}/image-defect.json"
+    content: >-
+      {{ {'instance_id': hostvars['localhost'].bench_session_outputs.instance_id,
+          'image_id': hostvars['localhost'].bench_session_outputs.image.id,
+          'profile': bench_aws_profile,
+          'reason': prepare_machine_image_defect_reason} | to_nice_json }}
+    mode: "0600"
+  become: false
+  delegate_to: localhost
+  when: bench_new_session

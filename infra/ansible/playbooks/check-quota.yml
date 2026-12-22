@@ -12,11 +12,18 @@
         - name: Read the AWS profile
           ansible.builtin.import_tasks: ../tasks/read-aws-profile.yml
 
+        - name: Read the project's instances and CPU allocations
+          ansible.builtin.import_tasks: ../tasks/read-machine-data.yml
+          vars:
+            machine_reads: [instances]
+
         - name: Count the project's pending and running instances
           ansible.builtin.import_tasks: ../tasks/read-project-usage.yml
 
         - name: Read the Standard quotas for Spot Instances and On-Demand Instances
-          ansible.builtin.include_tasks: ../tasks/read-vcpu-quota.yml
+          ansible.builtin.include_tasks: ../tasks/read-machine-data.yml
+          vars:
+            machine_reads: [quota]
           loop: "{{ bench_markets }}"
           loop_control:
             loop_var: quota_market
@@ -100,6 +107,12 @@
     - name: Check access to Spot Instances independently of quota increases
       block:
         - name: Read the service-linked role for Spot Instances
+          ansible.builtin.import_tasks: ../tasks/read-machine-data.yml
+          vars:
+            machine_reads: [spot_role]
+            ansible_callback_diy_runner_on_ok_msg: ""
+
+        - name: Verify access to the service-linked role for Spot Instances
           ansible.builtin.import_tasks: ../tasks/read-spot-role.yml
           vars:
             ansible_callback_diy_runner_on_ok_msg: ""
@@ -110,7 +123,7 @@
 
               {{ 'SPOT INSTANCE ACCESS' | bench_heading }}
               {% if bench_spot_role.rc != 0 %}
-              {{ 'Service-linked role missing.' | bench_color('warning') }} To launch Spot Instances, create {{ bench_spot_service_linked_role }} once.
+              {{ 'Service-linked role missing.' | bench_color('warning') }} To create {{ bench_spot_service_linked_role }}, run this command once.
                 {{ bench_create_spot_role | bench_color('command') }}
               {% elif bench_vcpu_quotas.spot is none %}
               Service-linked role ready. {{ 'Quota unknown.' | bench_color('warning') }} Check the Standard Spot Instance quota in AWS Service Quotas.
@@ -136,18 +149,22 @@
               {% set limit = [bench_vcpu_quotas[market], pending] | max %}
               {% set target = bench_quota_request_steps | select('gt', limit) | first | default(2 * limit) %}
               {% set code = bench_standard_quota_codes[market] %}
-              {{ market | title }} Instances ({{ (target ~ ' vCPUs') | bench_color('value') }})
+              {% set vcpus = (target ~ ' vCPUs') | bench_color('value') %}
+              {{ market | title }} Instances
               {% if market == 'on-demand' %}
                 Skip the On-Demand quota increase if you only plan to use Spot Instances.
                 We recommend Spot Instances for these benchmarks because they usually cost less.
               {% endif %}
               {% if pending %}
-                {{ ('AWS is reviewing a request for ' ~ pending ~ ' vCPUs.') | bench_color('warning') }} After approval, request {{ target }} if needed.
+                {{ ('AWS is reviewing a request for ' ~ pending ~ ' vCPUs.') | bench_color('warning') }}
+                To request {{ vcpus }}, run this command after approval.
               {% elif requests is none %}
-                Run this only if AWS Service Quotas shows {{ 'no pending request' | bench_color('warning') }}.
+                To request {{ vcpus }}, run this command only if AWS Service Quotas shows {{ 'no pending request' | bench_color('warning') }}.
+              {% else %}
+                To request {{ vcpus }}, run
               {% endif %}
               {% set args = '%s --quota-code %s --desired-value %d --region %s' | format(quota_request, code, target, bench_region) %}
-                {{ "make aws ARGS='%s'" | format(args) | bench_color('command') }}
+                  {{ "make aws ARGS='%s'" | format(args) | bench_color('command') }}
               {% endfor %}
           when: quota_suggestions is truthy
 

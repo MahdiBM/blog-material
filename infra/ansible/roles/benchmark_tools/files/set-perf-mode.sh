@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Sets the CPU frequency governor, latency target and boost where supported.
+# 'performance' disables boost for more consistent timings. 'powersave' enables it.
+
 set -Eeuo pipefail
 shopt -s nullglob
 IFS=$'\n\t'
@@ -22,7 +25,11 @@ error() {
   return 0
 }
 
-fatal() { error "$@"; exit 1; }
+fatal() {
+  local -r message="${1:?missing error message}"
+  error "$message"
+  exit 1
+}
 
 readonly mode="${1:?${red}Missing mode argument.${reset} Expected 'performance' or 'powersave'.}"
 readonly cpufreq_boost_path=/sys/devices/system/cpu/cpufreq/boost

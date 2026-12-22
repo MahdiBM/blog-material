@@ -1,22 +1,4 @@
 ---
-- name: read-spot-role | Check for the service-linked role for Spot Instances
-  ansible.builtin.command:
-    argv:
-      - aws
-      - iam
-      - get-role
-      - --role-name
-      - "{{ bench_spot_service_linked_role }}"
-      - --query
-      - Role.Arn
-      - --output
-      - text
-      - --profile
-      - "{{ bench_aws_profile }}"
-  register: bench_spot_role
-  changed_when: false
-  failed_when: false
-
 - name: read-spot-role | Require access to the service-linked role for Spot Instances
   ansible.builtin.assert:
     that:

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Confines system services to CPU 0 and user sessions to the other online CPUs.
+# Leaves CPU affinity unchanged if only CPU 0 is online.
+
 set -Eeuo pipefail
 shopt -s failglob
 IFS=$'\n\t'
@@ -22,7 +25,11 @@ error() {
   return 0
 }
 
-fatal() { error "$@"; exit 1; }
+fatal() {
+  local -r message="${1:?missing error message}"
+  error "$message"
+  exit 1
+}
 
 readonly benchmark_slice=user.slice
 readonly evicted_units=(system.slice init.scope)

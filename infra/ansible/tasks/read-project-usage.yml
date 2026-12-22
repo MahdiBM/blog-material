@@ -1,7 +1,4 @@
 ---
-- name: read-project-usage | Read the project's pending and running instances
-  ansible.builtin.import_tasks: read-project-instances.yml
-
 - name: read-project-usage | Count vCPUs in use for each market
   ansible.builtin.set_fact:
     bench_project_usage: >-

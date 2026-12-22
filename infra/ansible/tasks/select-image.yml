@@ -1,0 +1,50 @@
+---
+- name: select-image | Check the regional Ubuntu and project images
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ bench_ansible_dir }}/ami.py"
+      - "{{ bench_account_id }}"
+      - "{{ bench_region }}"
+      - "{{ bench_aws_profile }}"
+      - ami
+      - "{{ up_architecture }}"
+  register: up_selection
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: not bench_builder
+
+- name: select-image | Report missing, stale or unexpected resources
+  ansible.builtin.fail:
+    msg: "{{ up_selection.stderr | default(up_selection.msg, true) }}"
+  when: not bench_builder and up_selection.rc != 0
+
+- name: select-image | Use the same AMI for every launch attempt
+  ansible.builtin.set_fact:
+    up_image: "{{ bench_build.image if bench_builder else up_selection.stdout | from_json }}"
+
+- name: select-image | Require the approved builder and its price
+  ansible.builtin.assert:
+    that:
+      - up_architecture == bench_build.architecture
+      - not bench_hardware.metal
+      - not up_burstable
+      - up_hourly_price_usd | float <= bench_build.hourly_price_usd | float
+    fail_msg: "The builder specifications or price changed. Run `make bootstrap` to review the new estimate."
+    quiet: true
+  when: bench_builder
+
+- name: select-image | Require a compatible root volume and boot mode
+  ansible.builtin.assert:
+    that:
+      - bench_root_volume_size_gib >= up_image.root_volume_size_gib
+      - boot_modes | intersect(['uefi', 'legacy-bios']) | length > 0
+      - up_image.boot_mode == 'uefi-preferred' or up_image.boot_mode in boot_modes
+    quiet: true
+    fail_msg: >-
+      AMI {{ up_image.id }} requires a root disk of at least {{ up_image.root_volume_size_gib }} GiB.
+      The configured disk is {{ bench_root_volume_size_gib }} GiB.
+      The AMI uses {{ up_image.boot_mode }}. {{ up_instance_type }} supports {{ boot_modes | join(', ') or 'no known boot modes' }}.
+  vars:
+    boot_modes: "{{ bench_hardware.boot_modes | default([], true) }}"

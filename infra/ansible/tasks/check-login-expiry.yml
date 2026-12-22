@@ -43,6 +43,7 @@
       WARNING: Continuing without verifying when the AWS login expires ({{ bench_login_unknown_reason }}).
       If it expires, run `make aws ARGS='login'`, then `make status` to check the session.
   vars:
+    bench_live_progress: "{{ bench_builder }}"
     bench_login_unknown_reason: >-
       {{ (bench_signin_sessions.stderr | trim).splitlines() | first | default('no error message', true)
       if bench_signin_sessions.rc != 0 else 'no active CLI sign-in session listed' }}
@@ -65,4 +66,6 @@
         msg: >-
           WARNING: Some AWS CLI sessions expire in less than {{ bench_login_min_minutes }} minutes.
           It's unclear which session this computer is using. Run `make aws ARGS='login'` to renew it.
+      vars:
+        bench_live_progress: "{{ bench_builder }}"
       when: bench_login_expiries | min < bench_login_cutoff

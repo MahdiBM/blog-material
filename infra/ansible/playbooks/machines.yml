@@ -5,6 +5,9 @@
   gather_facts: false
 
   tasks:
+    - name: Read the benchmark configuration
+      ansible.builtin.import_tasks: ../tasks/read-config.yml
+
     - name: Look up regional prices and specifications
       vars:
         ansible_callback_diy_runner_on_ok_msg: ""
@@ -17,20 +20,14 @@
           vars:
             instance_types: []
 
-        - name: Read the instance type offerings and default subnets
-          ansible.builtin.import_tasks: ../tasks/read-machine-offerings.yml
-          vars:
-            machine_offerings_instance_type: ""
-
-        - name: Read Linux Spot prices
-          ansible.builtin.import_tasks: ../tasks/read-spot-prices.yml
-          vars:
-            spot_price_types: []
-
-        - name: Fetch the region's Linux On-Demand prices and CPU names
-          ansible.builtin.import_tasks: ../tasks/read-on-demand-prices.yml
+        - name: Read the eligible zones and Linux Spot and On-Demand prices
+          ansible.builtin.import_tasks: ../tasks/read-machine-data.yml
           vars:
             instance_types: []
+            machine_reads: [offerings, subnets, spot_prices, on_demand]
+
+    - name: Read the disk and public IPv4 prices
+      ansible.builtin.import_tasks: ../tasks/read-additional-prices.yml
 
     - name: Report a failed Spot price lookup
       ansible.builtin.debug:
@@ -49,6 +46,8 @@
         machines_options:
           table_heading: "{{ 'INSTANCE TYPES' | bench_heading }}"
           palette: "{{ none | bench_palette }}"
+          additional_prices: "{{ bench_regional_prices }}"
+          root_volume_size_gib: "{{ bench_root_volume_size_gib }}"
           min_gen: "{{ lookup('ansible.builtin.env', 'MACHINES_MIN_GEN') }}"
           max_gen: "{{ lookup('ansible.builtin.env', 'MACHINES_MAX_GEN') }}"
           min_cpu: "{{ lookup('ansible.builtin.env', 'MACHINES_MIN_CPU') }}"

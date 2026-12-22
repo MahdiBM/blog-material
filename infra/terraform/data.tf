@@ -66,20 +66,19 @@ data "aws_subnets" "selected" {
   }
 }
 
-data "aws_ssm_parameter" "ubuntu_ami" {
-  name = "/aws/service/canonical/ubuntu/server/${module.constants.ubuntu_release}/stable/current/${local.ami_architecture}/hvm/ebs-gp3/ami-id"
-}
-
 locals {
   legacy_session = terraform.workspace == "default"
+
+  session_tags = { for key, value in module.constants.tags.session : key => value if var.tag_source || key != "source" }
 
   session_status = "make status ARGS='--name ${terraform.workspace}'"
   session_down   = "make down ARGS='--name ${terraform.workspace}'"
   session_extend = "make extend ARGS='--name ${terraform.workspace} --additional-hours 1'"
 
-  supported_architectures = data.aws_ec2_instance_type.selected.supported_architectures
+  builder         = try(var.image.mode == "builder", false)
+  session_purpose = local.builder ? "AMI builder" : "Session"
 
-  ami_architecture = contains(local.supported_architectures, "arm64") ? "arm64" : "amd64"
+  supported_architectures = data.aws_ec2_instance_type.selected.supported_architectures
 
   subnet_id = sort(data.aws_subnets.selected.ids)[0]
 

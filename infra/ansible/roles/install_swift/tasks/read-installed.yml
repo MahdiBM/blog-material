@@ -1,0 +1,18 @@
+---
+- name: read-installed | Read the installed Swift toolchains from Swiftly
+  ansible.builtin.command:
+    argv: ["{{ install_swift__swiftly_bin_dir }}/swiftly", list, --format, json]
+    chdir: /
+  environment: "{{ install_swift__env }}"
+  register: install_swift__list
+  changed_when: false
+  become: true
+  become_user: "{{ install_swift__user }}"
+
+- name: read-installed | Record the installed Swift toolchains and global default
+  ansible.builtin.set_fact:
+    install_swift__installed: "{{ (install_swift__list.stdout | from_json).toolchains }}"
+    install_swift__current_default: >-
+      {{ (install_swift__list.stdout | from_json).toolchains
+         | selectattr('isDefault', 'equalto', true)
+         | map(attribute='version.name') | first | default('', true) }}

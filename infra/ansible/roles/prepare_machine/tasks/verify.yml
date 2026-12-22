@@ -1,0 +1,42 @@
+---
+- name: verify | Read the running kernel parameters
+  ansible.builtin.import_tasks: kernel.yml
+
+- name: verify | Record any kernel settings missing from the AMI
+  ansible.builtin.include_tasks: report-image-defect.yml
+  vars:
+    prepare_machine_image_defect_reason: "Missing kernel parameters {{ prepare_machine_missing_kernel_parameters | join(', ') }}."
+  when:
+    - bench_new_session
+    - prepare_machine_missing_kernel_parameters | length > 0
+
+- name: verify | Check the running kernel for the benchmark parameters
+  ansible.builtin.assert:
+    that:
+      - prepare_machine_missing_kernel_parameters | length == 0
+    fail_msg: >-
+      Benchmark settings did not take effect. Check the GRUB configuration before benchmarking.
+      Missing from /proc/cmdline: {{ prepare_machine_missing_kernel_parameters | join(', ') }}.
+      Current settings: {{ prepare_machine_cmdline.stdout }}
+    quiet: true
+
+- name: verify | Verify the active kernel tuning
+  ansible.builtin.command:
+    argv: [sysctl, -n, "{{ item.key }}"]
+  loop: "{{ prepare_machine_sysctl_overwrite | dict2items }}"
+  register: prepare_machine_sysctl
+  changed_when: false
+  failed_when: prepare_machine_sysctl.rc != 0 or prepare_machine_sysctl.stdout | trim != item.value | string
+
+- name: verify | Reconnect to check the benchmark user's login limits
+  ansible.builtin.meta: reset_connection
+
+- name: verify | Check the benchmark user's login limits
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      test "$(ulimit -r)" = {{ prepare_machine_benchmark_rtprio | quote }}
+      test "$(ulimit -e)" = {{ (20 - prepare_machine_benchmark_nice) | quote }}
+    executable: /bin/bash
+  changed_when: false
+  become: false

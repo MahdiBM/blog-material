@@ -1,0 +1,21 @@
+---
+- name: probe-toolchain | Compile and run a minimal Swift program using {{ install_swift__verify_toolchain }}
+  ansible.builtin.shell:
+    cmd: "{{ lookup('ansible.builtin.file', install_swift__probe_file) }}"
+    executable: /bin/bash
+  vars:
+    install_swift__probe_file: >-
+      {{ lookup('ansible.builtin.first_found',
+                role_path ~ '/files/probe-toolchain.sh', role_name ~ '/files/probe-toolchain.sh',
+                paths=lookup('ansible.builtin.config', 'DEFAULT_ROLES_PATH')) }}
+  environment: >-
+    {{ install_swift__env | combine({
+      'LC_ALL': 'C',
+      'SWIFT_PROBE_TOOLCHAIN': install_swift__verify_toolchain,
+      'SWIFT_PROBE_WORKSPACE_ROOT': install_swift__swiftly_home_dir,
+    }) }}
+  register: install_swift__probe
+  changed_when: false
+  failed_when: false
+  become: true
+  become_user: "{{ install_swift__user }}"

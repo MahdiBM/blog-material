@@ -1,0 +1,52 @@
+---
+- name: read-additional-prices | Fetch regional gp3 and public IPv4 prices
+  ansible.builtin.command:
+    argv: ["{{ bench_aws_reads_script }}"]
+    stdin: "{{ batch | to_json }}"
+  register: additional_pricing
+  changed_when: false
+  check_mode: false
+  vars:
+    batch:
+      queries: "{{ dict(services | zip(services | map('extract', pricing_queries))) }}"
+      optional: "{{ services }}"
+    services: "{{ pricing_services | default(['AmazonEC2', 'AmazonVPC']) }}"
+    pricing_command:
+      - pricing
+      - get-products
+      - --profile
+      - "{{ bench_aws_profile }}"
+      - --region
+      - "{{ bench_pricing_region }}"
+      - --output
+      - json
+      - --service-code
+    pricing_filters:
+      - {Type: TERM_MATCH, Field: regionCode, Value: "{{ bench_region }}"}
+      - {Type: TERM_MATCH, Field: locationType, Value: AWS Region}
+    gp3_filter: {Type: TERM_MATCH, Field: volumeApiName, Value: gp3}
+    ipv4_filter: {Type: TERM_MATCH, Field: group, Value: VPCPublicIPv4Address}
+    pricing_queries:
+      AmazonEC2: "{{ pricing_command + ['AmazonEC2', '--filters', (pricing_filters + [gp3_filter]) | to_json] }}"
+      AmazonVPC: "{{ pricing_command + ['AmazonVPC', '--filters', (pricing_filters + [ipv4_filter]) | to_json] }}"
+
+- name: read-additional-prices | Read the regional rates
+  ansible.builtin.set_fact:
+    bench_regional_prices: "{{ products | bench_additional_prices }}"
+  vars:
+    ansible_callback_diy_runner_on_ok_msg: ""
+    successful: "{{ additional_pricing.stdout | from_json | dict2items | selectattr('value.rc', 'equalto', 0) | list }}"
+    products: "{{ dict(successful | map(attribute='key') | zip(successful | map(attribute='value.stdout'))) }}"
+
+- name: read-additional-prices | Report missing rates
+  ansible.builtin.debug:
+    msg: "{{ missing_prices | trim }}"
+  vars:
+    price_keys: {AmazonEC2: gp3_monthly_usd_per_gib, AmazonVPC: ipv4_hourly_usd}
+    price_names: {AmazonEC2: gp3, AmazonVPC: public IPv4}
+    missing_prices: |-
+      {% for service, result in (additional_pricing.stdout | from_json).items() if not bench_regional_prices[price_keys[service]] %}
+      WARNING: Could not read the {{ price_names[service] }} price in {{ bench_region }}.
+      {{ result.stderr | trim or 'Expected one positive USD rate.' }}
+      {% endfor %}
+  when: missing_prices | default('', true) | trim | length > 0

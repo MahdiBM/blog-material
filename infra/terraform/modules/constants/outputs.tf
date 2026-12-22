@@ -81,12 +81,8 @@ output "ssh_user" {
   value = local.ssh_user
 }
 
-output "ubuntu_release" {
-  value = local.ubuntu_release
-}
-
-output "root_volume_size_gib" {
-  value = local.root_volume_size_gib
+output "min_hours" {
+  value = local.min_hours
 }
 
 output "max_hours" {

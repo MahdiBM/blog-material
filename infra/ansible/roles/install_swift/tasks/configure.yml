@@ -1,0 +1,51 @@
+---
+- name: configure | Install the Swift compiler prefetch helper
+  community.general.write_binary_file:
+    path: /usr/bin/prefetch-swift
+    content: "{{ lookup('community.general.binary_file', role_path ~ '/files/prefetch-swift.sh') }}"
+    owner: root
+    group: root
+    mode: "u=rwx,g=rx,o=rx"
+  become: true
+
+- name: configure | Restore a missing Swiftly bash environment
+  ansible.builtin.copy:
+    dest: "{{ install_swift__swiftly_home_dir }}/env.sh"
+    force: false
+    mode: "0644"
+    content: |
+      export SWIFTLY_HOME_DIR={{ install_swift__env.SWIFTLY_HOME_DIR | quote }}
+      export SWIFTLY_BIN_DIR={{ install_swift__env.SWIFTLY_BIN_DIR | quote }}
+      export SWIFTLY_TOOLCHAINS_DIR={{ install_swift__env.SWIFTLY_TOOLCHAINS_DIR | quote }}
+      PATH="${PATH//:$SWIFTLY_BIN_DIR/}"
+      PATH="${PATH/#$SWIFTLY_BIN_DIR:/}"
+      export PATH="$SWIFTLY_BIN_DIR:$PATH"
+  become: true
+  become_user: "{{ install_swift__user }}"
+
+- name: configure | Verify the Swiftly bash environment
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      unset SWIFTLY_HOME_DIR SWIFTLY_BIN_DIR SWIFTLY_TOOLCHAINS_DIR
+      . {{ (install_swift__swiftly_home_dir ~ '/env.sh') | quote }}
+      test "$SWIFTLY_HOME_DIR" = {{ install_swift__env.SWIFTLY_HOME_DIR | quote }}
+      test "$SWIFTLY_BIN_DIR" = {{ install_swift__env.SWIFTLY_BIN_DIR | quote }}
+      test "$SWIFTLY_TOOLCHAINS_DIR" = {{ install_swift__env.SWIFTLY_TOOLCHAINS_DIR | quote }}
+      test "$(command -v swiftly)" = "$SWIFTLY_BIN_DIR/swiftly"
+    executable: /bin/bash
+  changed_when: false
+  become: true
+  become_user: "{{ install_swift__user }}"
+
+- name: configure | Load Swiftly environment in the user's .bashrc
+  ansible.builtin.blockinfile:
+    path: "{{ ansible_facts['getent_passwd'][install_swift__user][4] }}/.bashrc"
+    create: true
+    owner: "{{ install_swift__user }}"
+    mode: "0644"
+    marker: "# {mark} ANSIBLE MANAGED BLOCK: swiftly"
+    block: |
+      . "{{ install_swift__swiftly_home_dir }}/env.sh"
+  become: true
+  become_user: "{{ install_swift__user }}"

@@ -1,0 +1,22 @@
+---
+- name: check-builder-permissions | Verify builder stop and tagged image capture permissions
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ bench_ansible_dir }}/ami.py"
+      - "{{ bench_account_id }}"
+      - "{{ bench_region }}"
+      - "{{ bench_aws_profile }}"
+      - check-builder-permissions
+      - "{{ bench_build.architecture }}"
+      - "{{ bench_build.image.build_id }}"
+      - "{{ bench_session_outputs.instance_id }}"
+  register: up_builder_permissions
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: check-builder-permissions | Report failed AWS permission checks
+  ansible.builtin.fail:
+    msg: "{{ up_builder_permissions.stderr | default(up_builder_permissions.msg, true) }}"
+  when: up_builder_permissions.rc | default(1) != 0

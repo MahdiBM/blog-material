@@ -7,7 +7,7 @@
       - bench_session_outputs.instance_type is defined
       - bench_session_outputs.availability_zone is defined
       - bench_session_outputs.market is defined
-      - bench_session_outputs.hours is defined
+      - bench_session_outputs.minutes is defined
       - bench_session_outputs.hourly_price_usd is defined
       - bench_session_outputs.deadline_unix is defined
       - bench_session_outputs.deadline_calendar is defined

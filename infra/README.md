@@ -13,10 +13,23 @@ Infrastructure setup, primarily to manually run the benchmarks of the repo on di
 ## Requirements
 
 - `mise` ([install](https://mise.jdx.dev/installing-mise.html)).
-- `bash`, `git`, `ssh`, `curl`, `rsync` and `make` (you likely already have them).
 - An AWS account.
   - You have to choose a region for the infra as well which affects instance availability and pricing.
   - We'll use `us-east-2` in the examples, but there is no silver bullet.
+
+## TL;DR
+
+Read the sections below for more accurate info, but in short, it'll go like this for most people:
+- You ensure you have the [Requirements](#requirements).
+- You run [Installation](#installation), confirm a few things, and wait ~45 minutes to finish.
+  - This adds a constant monthly cost of ~$1 to your account.
+  - [Uninstallation](#uninstallation) option is also supported.
+- You then have to wait for AWS to accept quota increase and turn on your allocation tags.
+- After the wait is done, you run benchmark instances, ssh into them, then down them.
+  - Via commands like `make up ARGS='--name instance-c9gd --type c9gd.medium --hours 0.5'`.
+  - You can use commands like `make list-machines ARGS='--min-gen 8 --pmu'` to choose your machines.
+  - You'll be paying for them accordingly (costs are mentioned in the commands).
+    - Typically you'll only be paying for the "Spot" price of instances which is a few times lower than usual.
 
 ## You Don't Need This, But Might In The Future?
 
@@ -52,10 +65,6 @@ make install
 # login to AWS
 # first use will ask for a region. You can enter a region like "us-east-2"
 make aws ARGS='login'
-
-# once per account: copy the example, then set the alerts address and the monthly budget in US dollars
-cp infra/terraform/bootstrap/terraform.tfvars.example.json infra/terraform/bootstrap/terraform.tfvars.json
-# edit infra/terraform/bootstrap/terraform.tfvars.json manually or via vim, nano etc.
 ```
 
 > [!NOTE]
@@ -63,19 +72,21 @@ cp infra/terraform/bootstrap/terraform.tfvars.example.json infra/terraform/boots
 > run `make aws ARGS='configure sso'` instead.   
 > Later, sign in with `make aws ARGS='sso login'` ([AWS CLI docs](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html)).
 
-Fill in the few fields that `infra/terraform/bootstrap/terraform.tfvars.json` has, then:
+Edit `infra/config.local.json` and set `bootstrap.alerts_email` to a reachable address (required).   
+It's recommended to review the rest of the options as well, but no other field is required to modify.
+Then:
 
 ```bash
 # run bootstrap
 make bootstrap
 ```
 
-- As of writing this document, AWS charges $0 for all resources that "bootstrap" sets up in a new account.
-  - See [Costs Overview](#costs-overview) for caveats.
-- Accept the SNS subscription confirmation email sent to the email you set in `terraform.tfvars.json`.
-  - `make up` (see below) requires a confirmed subscription.
+- Expect ~$0.015 or so of costs to build both [preconfigured images](#preconfigured-images) and ~$1/month or so to store them.
+  - Also expect ~22 minutes of run-time when it's rebuilding both images (e.g. in the first run).
+- Confirm the SNS subscription email sent to the address in `config.local.json` before the AMI builds start.
+  - If `make bootstrap` stops waiting for confirmation, re-run it after confirming the subscription.
 - `make bootstrap` and `make unbootstrap` accept Terraform options after `--` in `ARGS`.
-  - For example `make bootstrap ARGS='-- -auto-approve'` will skip Terraform's confirmation prompt.
+  - For example `make bootstrap ARGS='-- -auto-approve'` will skip most confirmation prompts.
 
 > [!WARNING]
 > On a fresh account, activating the cost allocation tags in `make bootstrap` may fail at first.   
@@ -108,6 +119,16 @@ Based on the CPUs in AWS bare-metal instances, a quota of at least 96 CPUs is re
 > Run `make bootstrap` every hour or so until it succeeds.   
 > It all depends on how fast AWS can allocate the cost allocation tags.
 
+### Preconfigured Images
+
+- `make bootstrap` builds two private AMIs in parallel in your region, one for x86_64 and one for arm64.
+  - The builders install Swift and the benchmark tools, apply the kernel settings and reboot if necessary.
+  - This saves a reboot on bare-metal instances that can take 10+ minutes.
+- `make up` requires both images to be up to date before launching a new instance.
+  - If the Ubuntu source image or the setup changes, run `make bootstrap` again. It'll only rebuild the affected images.
+- Like `make up`, `make bootstrap` accepts `--ssh-ip` to restrict SSH access to the builders.
+  - By default it'll look up your public IPv4 address after you approve the build.
+
 ## Usage
 
 After installation and `make bootstrap` have succeeded:
@@ -122,9 +143,9 @@ make list-machines ARGS='--min-gen 8 --pmu'
 # --type is required for a new instance
 # --hours requested instance lifetime. Defaults to 1, at most 30
 # --market is spot (default, much cheaper) or on-demand (pricier, no Spot Instance interruptions)
-# --harden to apply hardening; will add ~10 mins to startup time
 # for first try you can use `c9gd.medium` (Possibly ~$0.005/h)
 # Or try `c9g.12xlarge` (full socket) (Possibly ~$0.5/h)
+# Typically takes 3-5 minutes
 make up ARGS='--name instance-c9gd --type c9gd.medium'
 # make up ARGS='--name instance-c9g --type c9g.12xlarge'
 
@@ -147,7 +168,7 @@ A few more of the commands:
 make extend ARGS='--name instance-c9gd --additional-hours 2'
 # sync any local changes to the instance via rsync
 make sync ARGS='--name instance-c9gd'
-# list all sessions in this checkout and their combined hourly costs
+# check AWS for instances and disks, and show the combined hourly costs
 make status
 # show one session's details
 make status ARGS='--name instance-c9gd'
@@ -155,11 +176,8 @@ make status ARGS='--name instance-c9gd'
 
 ### Notable Behaviors
 
-- `make up` currently uses Ubuntu 26.04 LTS.
-- `make up` takes ~5-15 minutes without hardening enabled.
-- `make up` skips OS and SSH hardening by default.
-  - Pass `--harden` in `ARGS` to apply hardening either when creating or when resuming an instance.
-  - Adds ~10 minutes to the startup time that you'll be billed for.
+- `make up` launches instances from the [preconfigured images](#preconfigured-images), currently based on Ubuntu 26.04 LTS.
+  - It takes 3-5 minutes typically, subject to instance availability from AWS if you're using spot instances.
 - By default SSH is only allowed from your public IPv4 address.
   - Before looking up your address, `make up` asks for permission to contact [AWS's IP lookup service](https://docs.aws.amazon.com/cli/latest/userguide/cli-services-ec2-sg.html) at `checkip.amazonaws.com` to retrieve your public IPv4 address.
   - Pass `ARGS='--ssh-ip=self-ip'` to `make up` to skip the prompt, or if you're on a non-interactive terminal.
@@ -170,13 +188,14 @@ make status ARGS='--name instance-c9gd'
 - Spot Instance creation defaults to the cheapest zone. `make up` lists the other prices too.
   - Both `make list-machines` and `make up` only consider Spot prices in zones that offer the instance type and have an available default subnet.
   - Pass e.g. `ARGS='--zone us-east-2b'` to `make up` to explicitly choose a zone.
+- If EC2 reports insufficient instance capacity, `make up` retries 1 more time, then fails the command.
 - See [EC2 Instance Types](https://aws.amazon.com/ec2/instance-types/) for all `--type` options that AWS offers.
-- `make up` will always print the estimated and maximum total session cost for the instance (like `make status ARGS='--name <the-name>'`) when creating a new one.
-  - Disk, public IPv4 and any surplus CPU credits are not included. See [Costs Overview](#costs-overview).
+- `make up`, `make status` and `make extend` include the root disk and public IPv4 address in the estimated and maximum costs.
+  - Surplus CPU credits, data transfer and alerts are excluded. See [Costs Overview](#costs-overview).
 - Each instance costs according to its spec. The cost can widely vary, from $0.01/hour or less, to ~$2.5+/hour for bare "metal" instances and higher.
-- `make down` lists the session names in this checkout. Press Enter to remove them all or Ctrl+C to cancel.
+- `make down` lists the benchmark sessions in this checkout. Press Enter to remove them all or Ctrl+C to cancel.
   - Use `make down ARGS='--name <the-name>'` to remove one session or `make down ARGS='--all-sessions'` to remove them all without prompting.
-- After `make down`, you can check the costs in Cost Explorer. Bootstrap Terraform's infra will remain.
+- After `make down`, you can check the costs in Cost Explorer. The shared resources, including the AMIs and their snapshots, will remain.
   - Filter by `mahdibm-materials-costs=session` to exclude bootstrap costs. For one session name, also filter by `mahdibm-materials-session-costs=<the-name>`.
 - If `make up` fails, run `make up ARGS='--name <the-name>'` to resume it on the running instance.
   - If it still fails and you cannot get it to work and want to give up, run `make down ARGS='--name <the-name>'` to ensure all resources for that session are cleaned up.
@@ -190,7 +209,7 @@ On the instance:
   - `make sync` syncs the local checkout to the instance using `rsync`.
     - This includes uncommitted changes.
     - New files created on the instance such as `.build`, `.benchmarkBaselines`, stay untouched.
-- The latest `swift` toolchain is installed on the instance. Includes `clang`.
+- A `swift` toolchain is installed on the instance. Includes `clang`.
 - Some helpers are installed:
   - `run-with-priority <command>` runs a command on non-0 CPUs at SCHED_FIFO priority 80 and niceness -20.
   - `set-perf-mode performance|powersave` sets power-management QoS, the cpufreq governor and boost if the instance supports them.
@@ -216,13 +235,15 @@ Copy results back from the local repository root with `scp -F infra/.sessions/in
 
 ## Uninstallation
 
-To remove all that has been installed, run `make down ARGS='--all-sessions'` first, then run `make unbootstrap` and check Terraform's proposed deletions before confirming.
-This removes the alerts, email subscription, budget, shared schedule group and scheduler role. It also deactivates the cost allocation tags.
+To uninstall, run `make down ARGS='--all-sessions'` first, then run `make unbootstrap`. Review both prompts.
+This removes the alerts, email subscription, budget, shared schedule group, scheduler role, private AMIs and their snapshots. It also deactivates the cost allocation tags.
 
 ## Layout
+
 | Path                                 | Applied by                 | What it does                                                                              |
 | ------------------------------------ | -------------------------- | ----------------------------------------------------------------------------------------- |
-| `infra/terraform/bootstrap/`         | `make bootstrap`, once     | Sets up shared alerts, AWS budget, cost allocation tags, schedule group, the scheduler's role + more |
+| `infra/terraform/bootstrap/`         | `make bootstrap`           | Sets up shared alerts, AWS budget, cost allocation tags, schedule group, the scheduler's role + more |
+| `infra/ansible/ami.py`               | `make bootstrap/up/unbootstrap` | Checks, builds and retires private benchmark images                                      |
 | `infra/terraform/bootstrap/`         | `make unbootstrap`         | Removes the shared resources and deactivates the cost allocation tags                     |
 | `infra/terraform/`                   | `make up/extend/down`      | Manages the instance, SSH access, alerts and scheduled termination for each session       |
 | `infra/ansible/`                     | `make up/extend/down/status/sync` | Sets up the instance, copies local checkout + more                                 |
@@ -230,22 +251,23 @@ This removes the alerts, email subscription, budget, shared schedule group and s
 | `infra/terraform/modules/constants/` |                            | Reference place for Terraform constant names and ARNs                                     |
 | `ansible.cfg`                        | your editor, not `make`    | Lets editors (e.g. VS Code's Ansible extension) find `infra/ansible`'s collections and roles |
 
-- Terraform states and caches + session info (`infra/.sessions/<name>/`) are local and git-ignored.
+- Terraform states and caches, session info (`infra/.sessions/<name>/`) and AMI records (`infra/.amis/`) are local and git-ignored.
+  - Keep them until cleanup succeeds.
 
 ## Billing Guards
 
 - SNS subscription sends alerts to you; see below.
-  - `make up` requires that the SNS topic has a confirmed subscription for `alerts_email` in `terraform.tfvars.json` (i.e. you've confirmed the email AWS sends to you).
+  - `make up` requires that the SNS topic has a confirmed subscription for `bootstrap.alerts_email` in `config.local.json` (i.e. you've confirmed the email AWS sends to you).
 - Each named session has its own instance and schedule group. All sessions share one alerts topic and monthly budget.
-- The instance type and the estimated and maximum total session costs for the instance are printed by `make up`.
-- Instances start with 1 to 30 hours lifetime, 1 by default.
-  - `make extend` can add more hours, capped at 30 hours remaining.
+- `make up` prints the instance type and approximate session costs before launching the instance.
+- Instances start with a lifetime of 20 minutes to 30 hours, 1 hour by default.
+  - `make extend` can add more time, capped at 30 hours remaining.
 - The instance will try to power off and terminate itself at the deadline to stop the bills.
 - EventBridge Scheduler will also try to terminate the instance at the deadline.
   - If it fails, the setup will try to alert you via email (see below).
 - `make down` will try to destroy the **session** and terminate the billable materials.
   - It'll then check to ensure the resources are indeed gone, and will fail otherwise.
-  - The bootstrap resources will remain and are expected to cost $0.1/month or less.
+  - AWS continues to charge for the AMI snapshots until `make unbootstrap` removes them. See [Costs Overview](#costs-overview).
 
 ### Alerts
 
@@ -274,17 +296,22 @@ This removes the alerts, email subscription, budget, shared schedule group and s
 
 | Target                       | What it might call                                                                                                                                                                                                                                                                                                                |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `make bootstrap`             | Terraform + `ec2:DescribeVpcs`, `sns:ListTagsForResource` via Ansible                                                                                                                                                                                                                                                             |
+| `make bootstrap`             | Terraform + `ec2:DescribeVpcs`, `sns:ListTagsForResource` via Ansible, `ssm:GetParameter`, `pricing:GetProducts`                                                                                                                                                                                                                  |
+| `make bootstrap`             | `ec2:DescribeInstances`, `ec2:DescribeImages`, `ec2:DescribeSnapshots`, `ec2:DescribeImageAttribute`, `ec2:DescribeSnapshotAttribute` (AMI checks), `ec2:DeregisterImage`, `ec2:DeleteSnapshot` (AMI cleanup)                                                                                                                     |
+| `make bootstrap`             | On-Demand `make up` + `make down` for AMI builders, `ec2:DescribeVolumes`, `ec2:CreateTags` on AMIs and snapshots                                                                                                                                                                                                                 |
+| `make bootstrap`             | [`ec2:StopInstances`](https://docs.aws.amazon.com/cli/latest/reference/ec2/stop-instances.html), [`ec2:CreateImage`](https://docs.aws.amazon.com/cli/latest/reference/ec2/create-image.html) (both checked with `--dry-run` before setting up the builder)                                                                        |
 | `make unbootstrap`           | Terraform + `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `scheduler:ListSchedules`, `scheduler:ListScheduleGroups`, `tag:GetResources` via Ansible |
+| `make unbootstrap`           | `ec2:DescribeImages`, `ec2:DescribeSnapshots`, `ec2:DescribeImageAttribute`, `ec2:DescribeSnapshotAttribute` (AMI checks), `ec2:DeregisterImage`, `ec2:DeleteSnapshot` (AMI cleanup), `make down` for abandoned builders                                                                                                          |
 | `make aws`                   | The AWS CLI command that is passed via `ARGS`                                                                                                                                                                                                                                                                                     |
 | `make check-quota`           | `ec2:DescribeInstances`, `servicequotas:GetServiceQuota`, `servicequotas:ListRequestedServiceQuotaChangeHistoryByQuota`, `iam:GetRole` (Spot Instances) via Ansible |
 | `make prepare-for-bootstrap` | `make check-quota` + `sns:ListTagsForResource`, `ce:ListCostAllocationTags` via Ansible                                                                                                                                                                                                                                           |
 | `make list-machines`         | `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings`, `ec2:DescribeSubnets`, `ec2:DescribeSpotPriceHistory`, `pricing:GetProducts` via Ansible                                                                                                                                                                        |
 | `make up`                    | Terraform + `ec2:DescribeInstances`, `ec2:DescribeSpotPriceHistory`, `ec2:TerminateInstances` (failed launch), `scheduler:GetSchedule`, `tag:GetResources` via Ansible, then SSH                                                                                                                                                  |
 | `make up`                    | `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings`, `ec2:DescribeSubnets`, `ec2:DescribeVpcs`, `ec2:DescribeVolumes`, `scheduler:ListSchedules`, `scheduler:ListScheduleGroups`, `sns:GetTopicAttributes`, `sns:ListSubscriptionsByTopic`, `pricing:GetProducts`, `signin:ListSessions`, `iam:GetRole`, `servicequotas:GetServiceQuota` via Ansible |
+| `make up`                    | `ssm:GetParameter`, `ec2:DescribeImages`, `ec2:DescribeSnapshots`, `ec2:DescribeImageAttribute`, `ec2:DescribeSnapshotAttribute` (new sessions). See also [Spot permissions for customer-managed keys](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/service-linked-roles-spot-instance-requests.html).                     |
 | `make extend`                | Terraform + `ec2:DescribeInstances`, `ec2:DescribeSpotPriceHistory`, `scheduler:GetSchedule`, `signin:ListSessions` via Ansible, then SSH                                                                                                                                                                                         |
 | `make down`                  | Terraform + `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:TerminateInstances`, `scheduler:ListSchedules`, `scheduler:ListScheduleGroups`, `tag:GetResources` via Ansible |
-| `make status`                | `ec2:DescribeInstances`, `ec2:DescribeSpotPriceHistory`, `scheduler:GetSchedule` via Ansible                                                                                                                                                                                                                                      |
+| `make status`                | `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeSpotPriceHistory`, `ec2:DescribeInstanceTypes`, `pricing:GetProducts`, `scheduler:GetSchedule` via Ansible                                                                                                                                                           |
 | `make ssh`, `make sync`      | Only SSH                                                                                                                                                                                                                                                                                                                          |
 
 ### AWS Calls of Terraform
@@ -318,7 +345,7 @@ Session's Terraform stack:
 | `aws_cloudwatch_event_target` (Spot Instances) | `events:PutTargets`                                                                                                                                                                    | `events:ListTargetsByRule`                                                                                                                                                                                                        | `events:RemoveTargets`                                                                            |
 | `aws_scheduler_schedule_group` (named sessions) | `scheduler:CreateScheduleGroup`, `scheduler:TagResource`, `scheduler:GetScheduleGroup` | `scheduler:GetScheduleGroup`, `scheduler:ListTagsForResource` | `scheduler:DeleteScheduleGroup`, `scheduler:GetScheduleGroup` |
 | `aws_scheduler_schedule`                       | `scheduler:CreateSchedule`, `scheduler:UpdateSchedule` (for `make extend`), `iam:PassRole` on the Scheduler's role                                                                     | `scheduler:GetSchedule`                                                                                                                                                                                                           | `scheduler:DeleteSchedule`                                                                        |
-| data sources                                   | `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings`, `ec2:DescribeVpcs`, `ec2:DescribeVpcAttribute`, `ec2:DescribeRouteTables`, `ec2:DescribeSubnets`, `ssm:GetParameter` |                                                                                                                                                                                                                                   |                                                                                                   |
+| data sources                                   | `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings`, `ec2:DescribeVpcs`, `ec2:DescribeVpcAttribute`, `ec2:DescribeRouteTables`, `ec2:DescribeSubnets`                     |                                                                                                                                                                                                                                   |                                                                                                   |
 
 ### Roles
 
@@ -332,10 +359,18 @@ The setup creates a `mahdibm-materials-scheduler` role which is assumed only by 
 
 ## Costs Overview
 
+- **AMIs** add the following estimated costs.
+  - `make bootstrap` will show more accurate estimates based on your own region.
+  - ~$0.015 to build both images in `us-east-2`. Each builder ran for ~5 minutes. After it stopped, AWS took another ~11 minutes to create its snapshot.
+  - ~$1.09/month for [snapshot storage](https://aws.amazon.com/ebs/pricing/) in `us-east-2`. The snapshots measured 11.06 GiB for x86 and 10.68 GiB for Arm.
 - **EC2 instance**: the price that `make up` prints.
   - See [EC2 Spot pricing](https://aws.amazon.com/ec2/spot/pricing/) or [EC2 On-Demand pricing](https://aws.amazon.com/ec2/pricing/on-demand/) if you used `--market on-demand` for more info.
-- **Root disk**: 30 GiB gp3, ~$0.003 / hour on `us-east-2`. See [EBS pricing](https://aws.amazon.com/ebs/pricing/).
+- **Root disk**: 20 GiB gp3 by default, ~$0.0022 / hour on `us-east-2`. See [EBS pricing](https://aws.amazon.com/ebs/pricing/).
+  - Use `root_volume_size_gib` in `infra/config.local.json` to modify the disk size.
 - **Public IPv4 address**: $0.005 per hour. See [AWS price list for VPC in us-east-2](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonVPC/current/us-east-2/index.json).
+- **Surplus CPU credits** may cost extra on [burstable (t) instances in Unlimited mode](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode-concepts.html).
+- **Data transfer** to the internet is [free for the first 100 GB per month](https://aws.amazon.com/ec2/pricing/on-demand/), shared across AWS services and regions.
+  - Inbound transfers (e.g. extra Swift toolchain downloads) don't count towards this outbound allowance.
 - **The alerts**: free if you stay within their generous limits.
   - SNS: 1,000 emails per month for free, then $2.00 per 100,000. See [AWS price list for SNS in us-east-2](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonSNS/current/us-east-2/index.json).
   - Scheduler: 14 million invocations per month for free. See [EventBridge pricing](https://aws.amazon.com/eventbridge/pricing/).
@@ -379,6 +414,9 @@ Here are a few of them.
 
 ## Known Limits
 
+- OS and SSH hardening aren't supported as they're not worth the resources and additional startup time.
+  - These benchmark machines are short-lived and SSH access defaults to the caller's public IP anyway.
+  - Benchmark settings disable some security protections to ensure less fluctuations in benchmark results.
 - Your looked-up IPv4 address is stored in the local git-ignored session variables and Terraform state and in the EC2 security group, if you omit `--ssh-ip` or use `--ssh-ip self-ip`.
   - This is to limit the SSH access to your public IP address.
   - The SSH key exchange is post-quantum only when your OpenSSH is updated and supports it.

@@ -1,0 +1,40 @@
+---
+- name: finalize | Read the verified Swift toolchains
+  ansible.builtin.import_tasks: read-installed.yml
+
+- name: finalize | Check that all requested Swift versions are installed
+  ansible.builtin.assert:
+    that:
+      - install_swift__keep | difference(install_swift__installed | map(attribute='version.name')) | length == 0
+    fail_msg: Swiftly did not list every verified Swift toolchain.
+    quiet: true
+
+- name: finalize | Set the global default Swift toolchain
+  ansible.builtin.command:
+    argv: ["{{ install_swift__swiftly_bin_dir }}/swiftly", use, --global-default, "{{ bench_swift_version }}"]
+    chdir: /
+  environment: "{{ install_swift__env }}"
+  when: install_swift__current_default != bench_swift_version
+  changed_when: true
+  become: true
+  become_user: "{{ install_swift__user }}"
+
+- name: finalize | Remove Swift versions no longer requested
+  ansible.builtin.command:
+    argv: ["{{ install_swift__swiftly_bin_dir }}/swiftly", uninstall, --assume-yes, "{{ item }}"]
+    chdir: /
+  environment: "{{ install_swift__env }}"
+  loop: "{{ install_swift__installed | map(attribute='version.name') | difference(install_swift__keep) }}"
+  changed_when: true
+  become: true
+  become_user: "{{ install_swift__user }}"
+
+- name: finalize | Verify the default compiler in the benchmark login shell
+  ansible.builtin.command:
+    argv: [bash, -lic, 'cd / && swift --version']
+  register: install_swift__login_compiler
+  failed_when: >-
+    install_swift__login_compiler.rc != 0 or
+    install_swift__login_compiler.stdout is not search(
+      '(?m)^Swift version ' ~ (bench_swift_version | regex_escape) ~ '( |$)')
+  changed_when: false

@@ -22,6 +22,7 @@ locals {
     stack => merge({
       (local.project_tag_key)         = local.project
       ManagedBy                       = "terraform"
+      source                          = "https://github.com/MahdiBM/blog-material"
       (local.cost_allocation_tag_key) = cost_allocation_tag_value
     }, local.session_name_tags[stack])
   }
@@ -47,10 +48,9 @@ locals {
   inventory_host_name  = "bench"
   inventory_group_name = "benchmark"
 
-  ssh_user             = "ubuntu"
-  ubuntu_release       = "26.04"
-  root_volume_size_gib = 30
+  ssh_user = "ubuntu"
 
+  min_hours       = 0.33
   max_hours       = 30
   warning_minutes = 15
   markets         = ["spot", "on-demand"]

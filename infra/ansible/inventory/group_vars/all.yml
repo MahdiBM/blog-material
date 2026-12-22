@@ -4,6 +4,7 @@ ansible_shell_type: sh
 bench_aws_profile: mahdibm-materials
 bench_project: mahdibm-materials
 bench_tag_key: Project
+bench_min_hours: 0.33
 bench_max_hours: 30
 bench_default_hours: 1
 bench_pricing_region: us-east-1
@@ -12,7 +13,18 @@ bench_default_market: spot
 bench_markets:
   - spot
   - on-demand
-bench_harden: "{{ bench_options.harden | default('no') }}"
+bench_builder: false
+bench_ami_capture_min_seconds: 180
+bench_new_session: "{{ not bench_builder and bench_options.type is defined }}"
+bench_session_image: "{{ hostvars['localhost'].bench_session_outputs.image | default(bench_recorded_image | default({}), true) }}"
+bench_additional_swift_toolchains: "{{ [] if bench_builder else hostvars['localhost'].bench_config.additional_swift_toolchains }}"
+bench_swift_version: "{{ bench_session_image.swift_version | default('') }}"
+bench_swiftly_version: "{{ bench_session_image.swiftly_version | default('') }}"
+bench_swiftly_sha256: "{{ bench_session_image.swiftly_sha256 | default('') }}"
+bench_image_line: >-
+  Image: {{ {'ami': 'Preconfigured AMI', 'builder': 'AMI builder'}.get(bench_session_image.mode | default(''), 'AMI') }}
+  · {{ bench_session_image.id | default('ID unavailable') }}{{ ' · Ubuntu source ' ~ bench_session_image.source_id
+  if bench_session_image.mode | default('') == 'ami' else '' }}
 bench_quota_request_steps: [96, 192]
 bench_standard_quota_codes:
   spot: L-34B43A08
@@ -34,8 +46,11 @@ bench_recommended_instance_types:
   c7g.metal: arm64, Graviton3
 
 bench_infra_dir: "{{ playbook_dir | dirname | dirname }}"
+bench_ansible_dir: "{{ playbook_dir | dirname }}"
 bench_repository_dir: "{{ bench_infra_dir | dirname }}"
 bench_terraform_dir: "{{ bench_infra_dir }}/terraform"
+bench_config_file: "{{ bench_infra_dir }}/config.json"
+bench_aws_reads_script: "{{ bench_infra_dir }}/scripts/aws-reads.sh"
 bench_session_name: "{{ lookup('ansible.builtin.env', 'BENCH_SESSION_NAME') | default('default', true) }}"
 bench_legacy_session: "{{ bench_session_name == 'default' }}"
 bench_session_tag_key: "{{ bench_project }}-session-costs"
@@ -55,18 +70,20 @@ bench_known_hosts_file: "{{ bench_session_dir }}/known_hosts"
 bench_ssh_config_file: "{{ bench_session_dir }}/ssh_config"
 
 bench_seconds_left: "{{ (bench_session_outputs.deadline_unix | int) - (now().timestamp() | int) }}"
-bench_pending_hours: "{{ (bench_session_outputs.hours | int) - (bench_saved_vars.hours | default(bench_session_outputs.hours) | int) }}"
+bench_pending_minutes: "{{ bench_session_outputs.minutes - (bench_saved_vars.minutes | default(bench_session_outputs.minutes)) }}"
 bench_pending_extension: >-
   The instance may still shut down at the old deadline
-  ({{ '%H:%M:%S UTC' | strftime((bench_session_outputs.deadline_unix | int) - bench_pending_hours * 3600, utc=true) }}).
-  Run `{{ 'extend' | bench_command(additional_hours=bench_pending_hours) }}` to finish the extension without adding those hours again.
+  ({{ '%H:%M:%S UTC' | strftime((bench_session_outputs.deadline_unix | int) - bench_pending_minutes * 60, utc=true) }}).
+  Run `{{ 'extend' | bench_command(additional_hours=bench_pending_minutes | bench_hours_argument) }}` to finish the extension without adding that time again.
 bench_deadline_display: "{{ bench_session_outputs.deadline_unix | bench_display_time }}"
 bench_billing_notice: >-
   ── {{ now().timestamp() | bench_display_time | bench_color('value') }} ──
   The instance is up. {{ bench_billing_message | bench_color('warning') }} ──
 bench_terraform_error: >-
-  {{ ansible_failed_result.msg | default('Terraform failed')
-  | regex_replace('\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b', '<IP>') }}
+  {{ ansible_failed_result.msg | default('Terraform failed', true)
+  | regex_replace('(?is)\nstdout: .*\nstderr: ', '\n')
+  | regex_replace('(?is)\ncommand: .*', '')
+  | regex_replace('\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b', '<IP>') | trim }}
 bench_instance_states: [pending, running, shutting-down, stopping, stopped]
 bench_volume_states: [creating, available, in-use]
 bench_tag_filter: "Name=tag:{{ bench_tag_key }},Values={{ bench_project }}"

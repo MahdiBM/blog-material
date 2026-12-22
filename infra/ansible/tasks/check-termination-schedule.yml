@@ -22,7 +22,7 @@
 - name: check-termination-schedule | Check the termination time and target
   ansible.builtin.set_fact:
     bench_schedule_error: >-
-      {{ bench_schedule_result.stdout | bench_schedule_error(bench_session_outputs, bench_project, schedule_pending_hours | default(0))
+      {{ bench_schedule_result.stdout | bench_schedule_error(bench_session_outputs, bench_project, schedule_pending_minutes | default(0))
       if bench_schedule_result.rc == 0 else bench_schedule_result.stderr | trim or 'Could not read the termination schedule.' }}
   vars:
     ansible_callback_diy_runner_on_ok_msg: ""

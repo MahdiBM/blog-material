@@ -45,7 +45,7 @@
     - name: Warn about an unfinished extension
       ansible.builtin.debug:
         msg: "WARNING: {{ bench_pending_extension }}"
-      when: bench_instance_state == 'running' and bench_pending_hours > 0
+      when: bench_instance_state == 'running' and bench_pending_minutes > 0
 
     - name: Fetch the instance's current Spot price
       ansible.builtin.import_tasks: ../tasks/read-session-spot-price.yml
@@ -53,6 +53,8 @@
 
     - name: Estimate the session cost
       ansible.builtin.import_tasks: ../tasks/estimate-session-cost.yml
+      vars:
+        cost_inputs: "{{ bench_session_outputs | combine({'state': bench_instance_state}) }}"
 
     - name: Read the session's hardware details
       ansible.builtin.import_tasks: ../tasks/read-session-hardware.yml
@@ -65,13 +67,14 @@
           - "Instance type: {{ bench_session_outputs.instance_type | bench_color('value') }}"
           - "{{ bench_hardware_line }}"
           - "Instance ID: {{ bench_session_outputs.instance_id }}"
+          - "{{ bench_image_line }}"
           - "Purchasing option: {{ status_market | title }} Instance"
           - "State: {{ bench_instance_description | bench_color('success' if bench_instance_state == 'running' else 'warning') }}"
           - "Zone: {{ bench_session_outputs.availability_zone | bench_color('value') }}"
           - "SSH allowed from: {{ bench_session_outputs.ssh_ip | default('unknown') | bench_ssh_ranges }}"
           - "Public IP: {{ bench_session_outputs.public_ip | bench_color('value') }}"
           - >-
-            {{ 'Saved deadline' if bench_schedule_error | default('') else 'AWS deadline' if bench_pending_hours > 0 else 'Deadline' }}:
+            {{ 'Saved deadline' if bench_schedule_error | default('') else 'AWS deadline' if bench_pending_minutes > 0 else 'Deadline' }}:
             {{ bench_deadline_display | bench_color('value') }}
           - |-
             {% if bench_instance_state == 'pending' and bench_seconds_left | int > 0 %}

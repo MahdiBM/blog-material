@@ -1,0 +1,19 @@
+---
+- name: stop-warmup | Stop any remaining Swift compiler warm-up
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -Eeuo pipefail
+      umask 077
+      {% if setup_swift_prefetch.rc | default(1) == 0 %}
+      while (( SECONDS < 5 )) && systemctl is-active --quiet bench-swift-warmup.service; do
+        sleep 0.25
+      done
+      {% endif %}
+      failed=0
+      for unit in bench-swift-prefetch.service bench-swift-warmup.service; do
+        systemctl stop "$unit" || [[ $? == 5 ]] || failed=1
+      done
+      exit "$failed"
+  become: true
+  changed_when: false

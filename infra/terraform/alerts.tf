@@ -40,7 +40,7 @@ resource "aws_cloudwatch_event_target" "spot_interruptions" {
 resource "aws_cloudwatch_metric_alarm" "schedule_errors" {
   alarm_name = module.constants.schedule_errors_alarm_name
   alarm_description = join(" ", [
-    "A schedule for session ${terraform.workspace}, instance ${aws_instance.bench.id}, failed: the terminate call at the deadline or the ${module.constants.warning_minutes}-minute warning.",
+    "A schedule for ${lower(local.session_purpose)} ${terraform.workspace}, instance ${aws_instance.bench.id}, failed: the terminate call at the deadline or the ${module.constants.warning_minutes}-minute warning.",
     "Run `${local.session_status}` and confirm the instance ID in this notice before running `${local.session_down}`.",
   ])
   namespace           = "AWS/Scheduler"

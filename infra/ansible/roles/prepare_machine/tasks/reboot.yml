@@ -1,0 +1,24 @@
+---
+- name: reboot | Read the current kernel parameters
+  ansible.builtin.import_tasks: kernel.yml
+
+- name: reboot | Check whether packages require a reboot
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+  register: prepare_machine_reboot_required
+
+- name: reboot | Restart when packages or kernel parameters require it
+  when: prepare_machine_reboot_required.stat.exists or prepare_machine_missing_kernel_parameters | length > 0
+  vars:
+    reboot_causes: >-
+      {{ (['package updates'] if prepare_machine_reboot_required.stat.exists else [])
+         + (['kernel parameters ' ~ (prepare_machine_missing_kernel_parameters | join(' '))]
+            if prepare_machine_missing_kernel_parameters else []) }}
+  block:
+    - name: reboot | Announce the restart
+      ansible.builtin.debug:
+        msg: "  {{ 'Rebooting' | bench_color('progress') }} for {{ reboot_causes | join(' and ') }}…"
+
+    - name: reboot | Reboot the instance
+      ansible.builtin.reboot:
+        reboot_timeout: 1800

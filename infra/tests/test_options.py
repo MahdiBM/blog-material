@@ -44,7 +44,7 @@ class SessionOptionsTests(unittest.TestCase):
     def test_up_aliases_and_native_options(self):
         arguments = [
             "-n", "bench", "-tc9gd.medium", "-H=30", "-m", "on-demand", "-z", "us-east-2b",
-            "-s", "192.0.2.1/24,2001:db8::/32", "-S", "TrUe", "--", "-vv", "-e", "value with spaces", "--", "-n",
+            "-s", "192.0.2.1/24,2001:db8::/32", "--", "-vv", "-e", "value with spaces", "--", "-n",
         ]
         project, native = options.parse_options("up", arguments)
         self.assertEqual(project, {
@@ -54,19 +54,24 @@ class SessionOptionsTests(unittest.TestCase):
             "market": "on-demand",
             "zone": "us-east-2b",
             "ssh_ip": "192.0.2.0/24,2001:db8::/32",
-            "harden": "true",
         })
         self.assertEqual(native, ["-vv", "-e", "value with spaces", "--", "-n"])
-        self.assertEqual(options.resume_arguments(arguments), [
-            "-n", "bench", "-s", "192.0.2.1/24,2001:db8::/32", "-S", "TrUe",
+        resume = options.resume_arguments(arguments)
+        self.assertEqual(resume, [
+            "-n", "bench", "-s", "192.0.2.1/24,2001:db8::/32",
             "--", "-vv", "-e", "value with spaces", "--", "-n",
         ])
-        self.assertEqual(options.parse_options("up", ["--name=bench", "--hours=31", "--no-harden"]), (
-            {"session_name": "bench", "hours": "31", "harden": "no"}, [],
+        self.assertEqual(options.parse_options("up", resume), (
+            {"session_name": "bench", "ssh_ip": "192.0.2.0/24,2001:db8::/32"}, native,
         ))
-        self.assertEqual(options.parse_options("up", ["-n", "bench", "-S"]), (
-            {"session_name": "bench", "harden": "yes"}, [],
+        self.assertEqual(options.parse_options("up", ["--name=bench", "--hours=31"]), (
+            {"session_name": "bench", "hours": "31"}, [],
         ))
+
+    def test_up_rejects_removed_flags(self):
+        for flag in ("-S", "--harden", "--no-harden", "--no-ami"):
+            with self.subTest(flag=flag):
+                self.assertIn(f"unrecognized arguments: {flag}", self.assert_rejected("up", ["-n", "bench", flag]))
 
     def test_ssh_ranges_use_canonical_network_addresses(self):
         self.assertEqual(options.ssh_ranges("192.0.2.17/24,2001:0DB8:1:0::A/64"), "192.0.2.0/24,2001:db8:1::/64")
@@ -78,7 +83,7 @@ class SessionOptionsTests(unittest.TestCase):
             ["--name=again"], ["-n"], ["--name="], ["-s="], ["--ssh-ip", "invalid"],
             ["--ssh-ip", "192.0.2.1"], ["--ssh-ip", "2001:db8::/32"], ["--ssh-ip", "192.0.2.1/33"],
             ["--ssh-ip", "192.0.2.1/24,2001:db8::/129"], ["--type", "invalid"], ["-t", "c9gd.medium", "-H", "31"],
-            ["-m", "spot", "--market=spot"], ["-S", "--no-harden"], ["--no-harden", "--harden", "no"],
+            ["-m", "spot", "--market=spot"],
             ["-z", "not-a-zone"], ["--na", "bench"], ["-vv"],
         ):
             with self.subTest(arguments=arguments):
@@ -88,9 +93,26 @@ class SessionOptionsTests(unittest.TestCase):
         self.assertEqual(options.parse_options("extend", ["-n", "bench", "-H", "30"]), (
             {"session_name": "bench", "additional_hours": "30"}, [],
         ))
-        for arguments in ([], ["-H", "0"], ["-H", "2", "--additional-hours", "2"], ["-H", "31"], ["-H", "1.0"]):
+        for arguments in ([], ["-H", "0"], ["-H", "2", "--additional-hours", "2"], ["-H", "31"]):
             with self.subTest(arguments=arguments):
                 self.assert_rejected("extend", ["-n", "bench", *arguments])
+
+    def test_decimal_session_hours(self):
+        for target, key in (("up", "hours"), ("extend", "additional_hours")):
+            args = ["-n", "bench"]
+            if target == "up":
+                args.extend(["-t", "c9gd.medium"])
+            flag = "--" + key.replace("_", "-")
+            for hours in ("0.33", "0.3300", "0.50001", "1.0", "29.999", "30.00"):
+                with self.subTest(target=target, hours=hours):
+                    parsed, _ = options.parse_options(target, [*args, flag, hours])
+                    self.assertEqual(parsed[key], hours)
+            for hours in ("0.0", "0.27382", "0.3", "0.32999"):
+                with self.subTest(target=target, hours=hours):
+                    self.assertIn("at least 20 minutes", self.assert_rejected(target, [*args, flag, hours]))
+            for hours in ("-0.1", "1.", "0.1.2", "NaN", "1e-2", "30.00001"):
+                with self.subTest(target=target, hours=hours):
+                    self.assert_rejected(target, [*args, "-H", hours])
 
     def test_session_selectors(self):
         for target in ("up", "extend", "sync", "ssh"):
@@ -153,6 +175,20 @@ class SessionOptionsTests(unittest.TestCase):
                 self.assert_rejected(target, ["--check"])
                 self.assert_rejected(target, ["--name", "bench"])
                 self.assertEqual(options.parse_options(target, ["--", "--check"]), ({}, ["--check"]))
+
+    def test_bootstrap_shares_ssh_ranges_and_preserves_terraform_arguments(self):
+        native = ["-auto-approve", "-var-file=path with spaces.json"]
+        self.assertEqual(options.parse_options("bootstrap", ["-s", "203.0.113.7/24,2001:db8::/32", "--", *native]), (
+            {"ssh_ip": "203.0.113.0/24,2001:db8::/32"}, native,
+        ))
+        self.assertEqual(options.parse_options("bootstrap", ["--ssh-ip=self-ip"]), ({"ssh_ip": "self-ip"}, []))
+        self.assertEqual(options.parse_options("bootstrap", ["--", *native]), ({}, native))
+        for arguments in (["--ssh-ip", "2001:db8::/32"], ["-s", "self-ip", "--ssh-ip", "0.0.0.0/0"], native):
+            with self.subTest(arguments=arguments):
+                self.assert_rejected("bootstrap", arguments)
+        for target in ("unbootstrap", "check-quota", "list-machine-prices", "prepare-for-bootstrap"):
+            with self.subTest(target=target):
+                self.assert_rejected(target, ["--ssh-ip", "self-ip"])
 
     def test_help_explains_creation_and_resume(self):
         output = StringIO()

@@ -1,0 +1,20 @@
+---
+- name: verify-prepared | Record a Swiftly version mismatch
+  ansible.builtin.include_role:
+    name: prepare_machine
+    tasks_from: report-image-defect.yml
+  vars:
+    prepare_machine_image_defect_reason: "Expected Swiftly {{ bench_swiftly_version }}, found {{ install_swift__swiftly_check.stdout | trim }}"
+  when:
+    - bench_new_session
+    - install_swift__swiftly_check.rc == 0
+    - install_swift__swiftly_check.stdout | trim is match(install_swift__exact_version_pattern)
+    - install_swift__swiftly_check.stdout | trim != bench_swiftly_version
+
+- name: verify-prepared | Verify the Swiftly version
+  ansible.builtin.assert:
+    that:
+      - install_swift__swiftly_check.rc == 0
+      - install_swift__swiftly_check.stdout | trim == bench_swiftly_version
+    fail_msg: "Expected Swiftly {{ bench_swiftly_version }} in the AMI."
+    quiet: true

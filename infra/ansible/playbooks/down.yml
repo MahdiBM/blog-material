@@ -13,7 +13,7 @@
       account_id: "{{ bench_account_id }}"
       region: "{{ bench_region }}"
       instance_type: "{{ down_instance_type }}"
-      hours: 1
+      minutes: 60
       hourly_price_usd: "0"
       market: on-demand
       ssh_self_ip: false
@@ -73,6 +73,11 @@
               Cleanup will use Terraform's record of the session with temporary settings. No new instance will be created.
           when: not down_tfvars_file.stat.exists
 
+        - name: Announce session cleanup
+          ansible.builtin.debug:
+            msg: "  {{ 'Removing' | bench_color('progress') }} session resources…"
+          when: not ansible_check_mode
+
         - name: Destroy the session with Terraform
           cloud.terraform.terraform:
             project_path: "{{ bench_terraform_dir }}"
@@ -83,7 +88,6 @@
           failed_when: down_destroy is failed or down_destroy.state != 'absent'
           no_log: true
           vars:
-            ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Removing' | bench_color('progress') }} any session resources…"
             ansible_callback_diy_runner_on_failed_msg: ""
       rescue:
         - name: Report the failed destroy
@@ -128,11 +132,16 @@
 
     - name: Report what was verified
       ansible.builtin.debug:
-        msg:
-          - "{{ 'CLEANUP SUMMARY' | bench_heading }}"
-          - "{{ 'Session cleanup complete.' | bench_color('success') }}"
-          - "Verified session `{{ bench_session_name }}` in {{ bench_region | bench_color('value') }}"
-          - "  No instances in the states {{ bench_instance_states | join(', ') }}"
-          - "  No volumes in the states {{ bench_volume_states | join(', ') }}"
-          - "  No schedules in the group '{{ bench_schedule_group_name }}'"
-          - "Local session directory cleared: {{ bench_session_dir }}"
+        msg: |-
+          {{ 'CLEANUP SUMMARY' | bench_heading }}
+          {{ ('Temporary builder cleanup complete.' if builder else 'Session cleanup complete.') | bench_color('success') }}
+          Verified session `{{ bench_session_name }}` in {{ bench_region | bench_color('value') }}
+            No instances in the states {{ bench_instance_states | join(', ') }}
+            No volumes in the states {{ bench_volume_states | join(', ') }}
+          {% if bench_deleting_volumes %}
+            EBS volumes AWS is deleting · {{ bench_deleting_volumes | join(', ') }}
+          {% endif %}
+            No schedules in the group '{{ bench_schedule_group_name }}'
+          Local session directory cleared: {{ bench_session_dir }}
+      vars:
+        builder: "{{ bench_session_outputs.image.mode | default('') == 'builder' }}"

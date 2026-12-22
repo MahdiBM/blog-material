@@ -1,42 +1,20 @@
 ---
-- name: verify-toolchain | Verify the Swift toolchain {{ install_swift__verify_toolchain }}
-  become: true
-  become_user: "{{ install_swift__user }}"
-  vars:
-    install_swift__smoke_test: |
-      set -eu
-      workspace=$(mktemp -d {{ (install_swift__swiftly_home_dir ~ '/verify-XXXXXXXX') | quote }})
-      trap 'rm -rf -- "$workspace"' EXIT
-      cd "$workspace"
-      printf '%s\n' {{ install_swift__verify_toolchain | quote }} > .swift-version
-      compiler={{ (install_swift__env.SWIFTLY_TOOLCHAINS_DIR ~ '/' ~ install_swift__verify_toolchain ~ '/usr/bin/swiftc') | quote }}
-      if [[ ! -x "$compiler" || ! -x "$SWIFTLY_BIN_DIR/swiftc" ]]; then
-        printf '%s\n' 'The Swiftly compiler or its proxy is missing.' >&2
-        exit 42
-      fi
-      "$SWIFTLY_BIN_DIR/swiftc" -o probe - <<'SWIFT'
-      print("Swift is ready")
-      SWIFT
-      result=$(./probe)
-      test "$result" = 'Swift is ready'
-    install_swift__smoke_env: "{{ install_swift__env | combine({'TMPDIR': install_swift__tmpdir, 'LC_ALL': 'C'}) }}"
+- name: verify-toolchain | Probe the selected Swift compiler
+  ansible.builtin.import_tasks: probe-toolchain.yml
+
+- name: verify-toolchain | Repair the Swift toolchain when its files or dependencies are missing
+  when: install_swift__probe.rc != 0
   block:
-    - name: verify-toolchain | Compile and run a minimal Swift program
-      ansible.builtin.shell:
-        cmd: "{{ install_swift__smoke_test }}"
-        executable: /bin/bash
-      environment: "{{ install_swift__smoke_env }}"
-      changed_when: false
-  rescue:
-    - name: verify-toolchain | Stop if the Swift probe failed without evidence of missing tooling
-      ansible.builtin.fail:
-        msg: "{{ ansible_failed_result.stderr | default(ansible_failed_result.msg, true) }}"
-      when:
-        - ansible_failed_result.rc | default(-1) != 42
-        - ansible_failed_result.stderr | default('') is not search('error while loading shared libraries:')
-        - ansible_failed_result.stderr | default('') is not search('cannot find (?:[Sr]?crt[1in][.]o|-l(?:c|gcc_s|stdc[+][+])):')
-        - >-
-          ansible_failed_result.stderr | default('') is not search('unable to execute command: Executable "(?:[^" ]*/)?ld(?:[.][a-z]+)?"')
+    - name: verify-toolchain | Require evidence of missing tooling before reinstalling
+      ansible.builtin.assert:
+        that:
+          - >-
+            install_swift__probe.rc == 42
+            or install_swift__probe.stderr is search('error while loading shared libraries:')
+            or install_swift__probe.stderr is search('cannot find (?:[Sr]?crt[1in][.]o|-l(?:[cm]|gcc_s|stdc[+][+])):')
+            or install_swift__probe.stderr is search('unable to execute command: Executable "(?:[^" ]*/)?ld(?:[.][a-z]+)?"')
+        fail_msg: "{{ install_swift__probe.stderr | default(install_swift__probe.msg | default('The compiler probe exited unsuccessfully.'), true) }}"
+        quiet: true
 
     - name: verify-toolchain | Uninstall the unusable Swift toolchain
       ansible.builtin.command:
@@ -45,22 +23,23 @@
           - uninstall
           - --assume-yes
           - "{{ install_swift__verify_toolchain }}"
+        chdir: /
       environment: "{{ install_swift__env }}"
       changed_when: true
+      become: true
+      become_user: "{{ install_swift__user }}"
 
     - name: verify-toolchain | Reinstall and prepare the affected Swift toolchain
       ansible.builtin.include_tasks: install-toolchains.yml
       vars:
         install_swift__install_targets: "{{ [install_swift__verify_toolchain] }}"
 
-    - name: verify-toolchain | Compile and run a minimal Swift program after reinstalling
-      ansible.builtin.shell:
-        cmd: "{{ install_swift__smoke_test }}"
-        executable: /bin/bash
-      environment: "{{ install_swift__smoke_env }}"
-      changed_when: false
+    - name: verify-toolchain | Probe the repaired Swift compiler
+      ansible.builtin.include_tasks: probe-toolchain.yml
 
-    - name: verify-toolchain | Record that reinstalling changed the global default
-      ansible.builtin.set_fact:
-        install_swift__repaired_current_default: true
-      when: install_swift__current_default == install_swift__verify_toolchain
+- name: verify-toolchain | Require the Swift compiler to work
+  ansible.builtin.assert:
+    that:
+      - install_swift__probe.rc == 0
+    fail_msg: "{{ install_swift__probe.stderr | default(install_swift__probe.msg | default('The compiler probe exited unsuccessfully.'), true) }}"
+    quiet: true

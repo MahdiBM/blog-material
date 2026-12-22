@@ -1,0 +1,75 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "EC2 benchmark settings",
+  "description": "Edit config.local.json to override the project defaults in config.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "bootstrap", "root_volume_size_gib", "additional_swift_toolchains"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Helps the editor explain and validate each setting. The commands always use the schema in this checkout.",
+      "default": "./config.schema.json"
+    },
+    "ubuntu_release": {
+      "type": "string",
+      "pattern": "^[0-9]{2}[.][0-9]{2}(?![\\s\\S])",
+      "description": "Ubuntu release to use for Canonical's base image."
+    },
+    "bootstrap": {
+      "type": "object",
+      "description": "Run make bootstrap after changing the alerts or budget settings.",
+      "additionalProperties": false,
+      "required": ["alerts_email", "monthly_budget_usd", "additional_budget_alerts_usd"],
+      "properties": {
+        "policy_id": {
+          "type": "string",
+          "readOnly": true,
+          "pattern": "^mahdibm-materials-bootstrap-v[1-9][0-9]*(?![\\s\\S])",
+          "description": "Version of the project's SNS topic policy. Local overrides are ignored."
+        },
+        "alerts_email": {
+          "type": ["string", "null"],
+          "default": null,
+          "pattern": "^[^@\\s]+@[^@\\s]+(?![\\s\\S])",
+          "examples": ["alerts@example.com"],
+          "description": "Email address for session and budget alerts. Set it in config.local.json before running make bootstrap, then confirm the AWS subscription by email before starting a session."
+        },
+        "monthly_budget_usd": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 10,
+          "description": "AWS emails an alert when monthly charges for tagged project resources exceed this amount in US dollars. Spending can continue past the threshold."
+        },
+        "additional_budget_alerts_usd": {
+          "type": ["array", "null"],
+          "default": [5, 15],
+          "description": "Other monthly spending amounts that trigger an email alert, in US dollars. Up to 10 distinct amounts are allowed, including monthly_budget_usd.",
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 15000000000000
+          }
+        }
+      }
+    },
+    "root_volume_size_gib": {
+      "type": "integer",
+      "minimum": 16,
+      "maximum": 65536,
+      "default": 20,
+      "examples": [16, 20, 32],
+      "description": "Size of the encrypted gp3 root disk in GiB. The AMI requires at least 16 GiB. AWS charges for the full disk size until deletion."
+    },
+    "additional_swift_toolchains": {
+      "type": "array",
+      "default": [],
+      "examples": [[], ["6.4.3", "6.4", "main-snapshot", "6.4.x-snapshot-2026-12-18"]],
+      "description": "Extra Swift toolchains to install when starting or resuming a session. Choose a minor or patch release, or a snapshot of main or a release branch with an optional date. Extra toolchains use disk space on the instance and stay out of the AMIs.",
+      "items": {
+        "type": "string",
+        "pattern": "^(?:[0-9]+[.][0-9]+(?:[.][0-9]+)?|(?:main|[0-9]+[.][0-9]+(?:[.](?:[0-9]+|x))?)-snapshot(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?)(?![\\s\\S])"
+      }
+    }
+  }
+}

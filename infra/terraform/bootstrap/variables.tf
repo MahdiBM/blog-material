@@ -24,7 +24,7 @@ variable "additional_budget_alerts_usd" {
 
   validation {
     condition     = length(setunion(var.additional_budget_alerts_usd, [var.monthly_budget_usd])) <= 10
-    error_message = "Only 9 additional budget alerts are allowed. AWS allows up to 10, and 1 is reserved for the exact monthly_budget_usd amount."
+    error_message = "AWS allows up to 10 distinct budget thresholds including monthly_budget_usd."
   }
 
   validation {

@@ -1,9 +1,15 @@
+locals {
+  session_minutes = var.minutes != null ? var.minutes : ceil(coalesce(var.hours, 0) * 60)
+  whole_hours     = local.session_minutes % 60 == 0
+}
+
 resource "time_offset" "deadline" {
-  offset_hours = var.hours
+  offset_hours   = local.whole_hours ? local.session_minutes / 60 : null
+  offset_minutes = local.whole_hours ? null : local.session_minutes
 
   lifecycle {
     postcondition {
-      condition     = var.hours <= module.constants.max_hours || timecmp(self.rfc3339, timeadd(plantimestamp(), "${module.constants.max_hours}h")) <= 0
+      condition     = local.session_minutes <= module.constants.max_hours * 60 || timecmp(self.rfc3339, timeadd(plantimestamp(), "${module.constants.max_hours}h")) <= 0
       error_message = "The deadline ${self.rfc3339} is more than ${module.constants.max_hours} h from now."
     }
   }
@@ -55,11 +61,11 @@ resource "aws_scheduler_schedule" "warning" {
 
     input = jsonencode({
       TopicArn = module.constants.alerts_topic_arn
-      Subject  = "Session ${terraform.workspace} ends in ${module.constants.warning_minutes} minutes"
+      Subject  = "${local.session_purpose} ${terraform.workspace} ends in ${module.constants.warning_minutes} minutes"
       Message = join("\n", compact([
-        "Session ${terraform.workspace}: ${local.instance_summary} terminates at ${local.deadline}.",
+        "${local.session_purpose} ${terraform.workspace}: ${local.instance_summary} terminates at ${local.deadline}.",
         "Run `${local.session_status}` and confirm the instance ID in this notice before acting.",
-        "Copy results off the instance now. To keep working for one more hour, run `${local.session_extend}` before the deadline.",
+        local.builder ? "If the build has stopped, clean up the builder and check for a pending capture in `make status`." : "Copy results off the instance now. To keep working for one more hour, run `${local.session_extend}` before the deadline.",
         "Run `${local.session_down}` when finished, even if the instance has already terminated.",
         var.alert_cost_summary,
       ]))

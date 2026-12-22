@@ -4,7 +4,7 @@
 
 - name: check-aws-login | Read the saved session variables
   ansible.builtin.set_fact:
-    bench_saved_vars: "{{ lookup('ansible.builtin.file', bench_tfvars_file, errors='ignore') | default('{}', true) | from_json }}"
+    bench_saved_vars: "{{ lookup('ansible.builtin.file', bench_tfvars_file, errors='ignore') | default('{}', true) | from_json | bench_session_in_minutes }}"
   no_log: true
 
 - name: check-aws-login | Require the session's AWS account and region

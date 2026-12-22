@@ -1,0 +1,12 @@
+{
+  "$schema": "./config.schema.json",
+  "ubuntu_release": "26.04",
+  "bootstrap": {
+    "policy_id": "mahdibm-materials-bootstrap-v2",
+    "alerts_email": null,
+    "monthly_budget_usd": 10,
+    "additional_budget_alerts_usd": [5, 15]
+  },
+  "root_volume_size_gib": 20,
+  "additional_swift_toolchains": []
+}

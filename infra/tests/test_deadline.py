@@ -2,10 +2,25 @@ import json
 import unittest
 from unittest.mock import patch
 
-from infra.ansible.playbooks.filter_plugins.deadline import bench_display_time_left, bench_extension_allowed, bench_schedule_error
+from infra.ansible.playbooks.filter_plugins.deadline import (
+    bench_display_time_left, bench_extension_allowed, bench_hours_argument, bench_minutes, bench_schedule_error,
+)
 
 
 class TimeLeftTests(unittest.TestCase):
+    def test_decimal_hours_round_up_to_whole_minutes(self):
+        for hours, minutes in (
+            ("0", 0), ("0.27382", 0), ("0.32999", 0), ("0.33", 20), ("0.34", 21), ("0.35", 21),
+            ("0.35001", 22), ("0.5", 30), ("0.50001", 31),
+            ("1.1", 66), ("1.10001", 67), ("30", 1800),
+        ):
+            with self.subTest(hours=hours):
+                self.assertEqual(bench_minutes(hours, 0.33), minutes)
+
+    def test_suggested_extension_never_rounds_to_a_different_minute(self):
+        for minutes in range(20, 1801):
+            self.assertEqual(bench_minutes(bench_hours_argument(minutes), 0.33), minutes)
+
     def test_time_left_includes_seconds_until_the_deadline(self):
         self.assertEqual(bench_display_time_left(3723), "1h 2m 3s")
         self.assertEqual(bench_display_time_left(1), "0h 0m 1s")
@@ -63,8 +78,10 @@ class TerminationScheduleTests(unittest.TestCase):
         self.assertEqual(self.error(), "")
         self.schedule["ScheduleExpression"] = "at(2030-01-01T00:00:00)"
         self.assertTrue(self.error())
-        self.assertEqual(self.error(pending=1), "")
-        self.assertTrue(self.error(pending=2))
+        self.assertEqual(self.error(pending=60), "")
+        self.assertTrue(self.error(pending=120))
+        self.schedule["ScheduleExpression"] = "at(2030-01-01T00:43:00)"
+        self.assertEqual(self.error(pending=17), "")
 
     def test_disabled_mistimed_and_misdirected_schedules(self):
         for field, value in (

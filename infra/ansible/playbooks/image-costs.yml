@@ -1,0 +1,100 @@
+---
+- name: Estimate AMI build and snapshot storage costs
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    ami_builder_instance_types:
+      x86_64: [c7i.large, c6i.large, m7i.large, m6i.large]
+      arm64: [c7g.large, c6g.large, m7g.large, m6g.large]
+    candidates: "{{ image_architectures | map('extract', ami_builder_instance_types) | list | flatten | unique }}"
+
+  tasks:
+    - name: Check the builders before requesting approval
+      when: candidates | length > 0
+      block:
+        - name: Check the shared resources and email subscription
+          ansible.builtin.import_tasks: ../tasks/ensure-bootstrapped.yml
+          vars:
+            alerts_retry: make bootstrap
+
+        - name: Read eligible zones for the builders
+          ansible.builtin.import_tasks: ../tasks/read-machine-data.yml
+          vars:
+            machine_reads: [offerings, subnets]
+            instance_types: "{{ candidates }}"
+
+        - name: Choose a builder for each architecture
+          ansible.builtin.set_fact:
+            image_builders: "{{ image_builders | default({}) | combine({item: machine}) }}"
+          loop: "{{ image_architectures }}"
+          vars:
+            available: "{{ bench_offer_zones | dict2items | selectattr('value') | map(attribute='key') | list }}"
+            machine: "{{ ami_builder_instance_types[item] | select('in', available) | first | default('') }}"
+
+        - name: Require eligible On-Demand builders
+          ansible.builtin.assert:
+            that: "'' not in image_builders.values()"
+            quiet: true
+            fail_msg: "No suitable builder is available in a zone with a default subnet in {{ bench_region }}. Checked {{ candidates | join(', ') }}."
+
+        - name: Describe the selected builders before approval
+          ansible.builtin.import_tasks: ../tasks/read-instance-types.yml
+          vars:
+            instance_types: "{{ image_builders.values() | list | unique }}"
+
+        - name: Require a compatible VM for each image
+          ansible.builtin.assert:
+            that:
+              - machines_descriptions.rc == 0
+              - item.key in machine.architectures | default([])
+              - not machine.metal and not machine.burstable
+            fail_msg: >-
+              Could not verify {{ item.value }} as a non-burstable {{ item.key }} VM.
+              Check the builder choices in infra/ansible/playbooks/image-costs.yml.
+              {{ machines_descriptions.stderr | trim }}
+            quiet: true
+          loop: "{{ image_builders | dict2items }}"
+          vars:
+            machine: "{{ machines_descriptions.stdout | from_json | selectattr('type', 'equalto', item.value) | first | default({}) }}"
+
+        - name: Read regional Linux On-Demand rates
+          ansible.builtin.import_tasks: ../tasks/read-machine-data.yml
+          vars:
+            machine_reads: [on_demand]
+            instance_types: "{{ image_builders.values() | list }}"
+
+        - name: Read regional disk and IPv4 rates
+          ansible.builtin.import_tasks: ../tasks/read-additional-prices.yml
+
+    - name: Read the regional standard snapshot price
+      ansible.builtin.command:
+        argv:
+          - aws
+          - pricing
+          - get-products
+          - --service-code
+          - AmazonEC2
+          - --profile
+          - "{{ bench_aws_profile }}"
+          - --region
+          - "{{ bench_pricing_region }}"
+          - --filters
+          - "Type=TERM_MATCH,Field=regionCode,Value={{ bench_region }}"
+          - "Type=TERM_MATCH,Field=productFamily,Value=Storage Snapshot"
+          - --output
+          - json
+      register: snapshot_price
+      changed_when: false
+      failed_when: false
+
+    - name: Record the regional image rates
+      ansible.builtin.copy:
+        dest: "{{ image_rates_file }}"
+        content: "{{ rates | to_json }}\n"
+        mode: "0600"
+      vars:
+        rates: >-
+          {{ image_builders | default({}) | bench_image_rates(pricing_result.stdout | default(''),
+             bench_regional_prices | default({}), snapshot_price.stdout) }}

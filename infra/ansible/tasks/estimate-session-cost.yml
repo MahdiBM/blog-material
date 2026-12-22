@@ -1,42 +1,44 @@
 ---
+- name: estimate-session-cost | Look up missing disk and public IPv4 prices
+  ansible.builtin.import_tasks: read-additional-prices.yml
+  vars:
+    pricing_services: "{{ [cost_inputs | default(bench_session_outputs)] | bench_price_services }}"
+
 - name: estimate-session-cost | Estimate the session cost and maximum
   ansible.builtin.set_fact:
+    bench_additional_prices: "{{ cost_session.additional_prices }}"
     bench_alert_cost_summary: |-
-      Total session cost ({{ cost_session.hours }} h, instance only)
-      {% if price_available %}
-      Estimated {{ cost_estimate }} at {{ cost_rate }}/h ({{ 'Spot price when scheduled' if spot else 'On-Demand price' }})
-      {% else %}
-      Spot price unavailable
+      Total session cost ({{ cost_duration }})
+      {{ costs.alert }}
+      {% if burstable %}
+      {{ credit_warning }}
       {% endif %}
-      Maximum {{ cost_maximum }} at {{ cost_on_demand }}/h (On-Demand price)
     bench_cost_summary: |-
-      {{ ('TOTAL SESSION COST · ' ~ cost_session.hours ~ ' h · instance only') | bench_heading }}
-      {% if price_available %}
-        Estimated     {{ cost_estimate | bench_color('price') }}   at {{ cost_rate }}/h ({{ rate_label }})
-      {% else %}
-        Estimated     {{ 'Spot price unavailable' | bench_color('warning') }} in {{ cost_session.availability_zone }}
+      {% if costs.current %}
+      {{ 'CURRENT HOURLY COST' | bench_heading }}
+        {{ costs.current }}
       {% endif %}
-        Maximum       {{ cost_maximum | bench_color('limit') }}   at {{ cost_on_demand }}/h (On-Demand price)
-      {% if cost_added_hours is defined %}
-        Added {{ cost_added_hours }} h     Estimated {{ added_estimate }} · Maximum {{ added_maximum | bench_color('limit') }} (included above)
-      {% endif %}
+      {% if costs.table %}
+      {{ (cost_heading ~ ' · ' ~ cost_duration) | bench_heading }}
+      {{ costs.table }}
       {% if spot %}
         Interrupted   {{ cost_interruption | bench_color(interruption_style) }}   Linux Spot Instances · {{ bench_region }} · last 30 days
       {% endif %}
-        Excludes disk, public IPv4 and any surplus CPU credits.
+      {% if burstable %}
+        {{ 'WARNING:' | bench_color('warning') }} {{ credit_warning }}
+      {% endif %}
+      {% endif %}
   vars:
     ansible_callback_diy_runner_on_ok_msg: ""
-    cost_session: "{{ cost_inputs | default(bench_session_outputs) }}"
+    cost_session: "{{ cost_inputs | default(bench_session_outputs) | bench_priced_session(bench_regional_prices) }}"
+    cost_duration: "{{ cost_session.minutes | bench_duration }}"
+    cost_heading: "{{ 'SCHEDULED SESSION COST' if cost_session.state is defined else 'TOTAL SESSION COST' }}"
     spot: "{{ cost_session.market == 'spot' }}"
     current_spot: "{{ bench_session_spot_price.stdout | trim if bench_session_spot_price.rc | default(1) == 0 else '' }}"
-    rate: "{{ cost_session.spot_hourly_price_usd | default(current_spot) if spot else cost_session.hourly_price_usd }}"
-    price_available: "{{ rate is match('^[0-9]+([.][0-9]+)?$') and rate | float > 0 }}"
-    rate_label: "{{ 'Spot price in ' ~ cost_session.availability_zone if spot else 'On-Demand price' }}"
-    cost_estimate: "${{ rate | bench_usd(cost_session.hours) }}"
-    cost_rate: "${{ rate | bench_usd }}"
-    cost_on_demand: "${{ cost_session.hourly_price_usd | bench_usd(maximum=spot) }}"
-    cost_maximum: "${{ cost_session.hourly_price_usd | bench_usd(cost_session.hours, maximum=true) }}"
-    added_estimate: "{{ ('$' ~ (rate | bench_usd(cost_added_hours))) | bench_color('price') if price_available else 'unavailable' | bench_color('warning') }}"
-    added_maximum: "${{ cost_session.hourly_price_usd | bench_usd(cost_added_hours, maximum=true) }}"
+    costs: "{{ cost_session | bench_session_costs(current_spot, none | bench_palette, cost_added_minutes | default(none)) }}"
+    burstable: "{{ up_burstable | default(cost_session.instance_type is match('^t[0-9]')) }}"
+    credit_warning: >-
+      {{ cost_session.instance_type }} is a burstable (T) type. CPU credits can affect benchmark results.
+      In Unlimited mode AWS may bill surplus credits on top of the maximum above. See infra/README.md.
     interruption_style: "{{ 'warning' if cost_interruption == 'unavailable' or cost_interruption.startswith('>') else 'value' }}"
     cost_interruption: "{{ (bench_region | spot_interruptions).get(cost_session.instance_type, 'unavailable') }}"

@@ -5,16 +5,19 @@
   gather_facts: false
 
   vars:
-    sync_index_file: "{{ bench_sync_workspace }}/snapshot.index"
     sync_file_list: "{{ bench_sync_workspace }}/sync-files"
-    sync_snapshot_directory: "{{ bench_sync_workspace }}/checkout"
-    sync_git_environment:
-      GIT_INDEX_FILE: "{{ sync_index_file }}"
+    sync_snapshot_metadata: "{{ sync_snapshot.stdout | from_json }}"
 
   tasks:
     - name: Read the selected session for a standalone sync
       ansible.builtin.include_tasks: ../tasks/read-session.yml
       when: bench_session_outputs is not defined
+
+    - name: Announce checkout sync
+      ansible.builtin.debug:
+        msg: |-
+
+          {{ 'CHECKOUT SYNC' | bench_heading }}
 
     - name: Require a session
       ansible.builtin.assert:
@@ -23,102 +26,51 @@
           - hostvars[groups['benchmark'] | first].ansible_host == bench_session_outputs.public_ip
         fail_msg: "No benchmark instance in the local inventory. Run `make status` to check the session before syncing."
         quiet: true
-      vars:
-        ansible_callback_diy_playbook_on_task_start_msg: |-
-
-          {{ 'CHECKOUT SYNC' | bench_heading }}
-
-    - name: Resolve the snapshot's base commit
-      ansible.builtin.command:
-        argv:
-          - git
-          - rev-parse
-          - --verify
-          - HEAD
-        chdir: "{{ bench_repository_dir }}"
-      register: sync_head_commit
-      changed_when: false
-
-    - name: Resolve the tree of the base commit
-      ansible.builtin.command:
-        argv:
-          - git
-          - rev-parse
-          - --verify
-          - "{{ sync_head_commit.stdout }}^{tree}"
-        chdir: "{{ bench_repository_dir }}"
-      register: sync_head_tree
-      changed_when: false
-
-    - name: Read the base tree into the snapshot index
-      ansible.builtin.command:
-        argv:
-          - git
-          - read-tree
-          - "{{ sync_head_commit.stdout }}"
-        chdir: "{{ bench_repository_dir }}"
-      environment: "{{ sync_git_environment }}"
-      changed_when: true
 
     - name: Add the working tree to the snapshot index
       ansible.builtin.command:
         argv:
-          - git
+          - "{{ bench_infra_dir }}/scripts/snapshot.sh"
           - add
           - --all
           - --
           - .
           - ":(exclude,glob)infra/[.]session*/**"
+          - ":(exclude,glob)infra/[.]amis/**"
+          - ":(exclude,glob)infra/config[.]local.json"
+          - ":(exclude,glob)infra/config[.]local.json.*.tmp"
           - ":(exclude,glob)infra/terraform/**/terraform.tfstate*"
           - ":(exclude,glob)infra/terraform/**/terraform.tfstate.d/**"
-        chdir: "{{ bench_repository_dir }}"
-      environment: "{{ sync_git_environment }}"
+        expand_argument_vars: false
+      environment:
+        BENCH_SYNC_REPOSITORY: "{{ bench_repository_dir }}"
+        BENCH_SYNC_WORKSPACE: "{{ bench_sync_workspace }}"
+        BENCH_SYNC_PYTHON: "{{ ansible_playbook_python }}"
+      register: sync_snapshot
       changed_when: true
 
-    - name: Write the snapshot tree
+    - name: Read the file list for rsync
       ansible.builtin.command:
         argv:
-          - git
-          - write-tree
-        chdir: "{{ bench_repository_dir }}"
-      environment: "{{ sync_git_environment }}"
-      register: sync_tree
-      changed_when: false
-
-    - name: Stage the snapshot files from the captured tree
-      ansible.builtin.command:
-        argv:
-          - "{{ ansible_playbook_python }}"
-          - -c
-          - "{{ lookup('ansible.builtin.file', 'sync.py') }}"
-          - stage
-          - "{{ bench_repository_dir }}"
-          - "{{ sync_tree.stdout }}"
-          - "{{ sync_snapshot_directory }}"
+          - cat
+          - "{{ sync_file_list }}"
         expand_argument_vars: false
         strip_empty_ends: false
       register: sync_tree_files
       changed_when: false
 
-    - name: Save the file list for rsync
-      ansible.builtin.copy:
-        dest: "{{ sync_file_list }}"
-        content: "{{ sync_tree_files.stdout }}"
-        mode: "u=rw,g=,o="
-      diff: false
-
     - name: Record the snapshot
       ansible.builtin.set_fact:
         snapshot_files: "{{ sync_tree_files.stdout }}"
-        snapshot_commit: "{{ sync_head_commit.stdout }}"
-        snapshot_dirty: "{{ sync_tree.stdout != sync_head_tree.stdout }}"
+        snapshot_commit: "{{ sync_snapshot_metadata.commit }}"
+        snapshot_dirty: "{{ sync_snapshot_metadata.dirty }}"
 
     - name: Show the snapshot
       ansible.builtin.debug:
         msg: >-
-          Syncing commit {{ snapshot_commit | bench_color('value') }}
+          Will sync commit {{ snapshot_commit | bench_color('value') }}
           {{ 'with uncommitted changes' | bench_color('value') if snapshot_dirty else 'with no local changes' }}
-          (tree {{ sync_tree.stdout }})
+          (tree {{ sync_snapshot_metadata.tree }})
 
 - name: Sync the mahdibm-materials snapshot to the benchmark instance
   hosts: benchmark
@@ -280,9 +232,12 @@
       diff: false
       when: sync_new_paths | length > 0 or sync_pending_fingerprints | length > 0
 
+    - name: Announce the checkout transfer
+      ansible.builtin.debug:
+        msg: "  {{ 'Syncing' | bench_color('progress') }} the checkout…"
+      when: not ansible_check_mode
+
     - name: Sync the snapshot files
-      vars:
-        ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Syncing' | bench_color('progress') }} the checkout…"
       ansible.posix.synchronize:
         src: "{{ sync_snapshot_directory }}/"
         dest: "{{ sync_directory }}/"
@@ -315,10 +270,12 @@
       when: sync_new_paths | length > 0 or sync_pending_fingerprints | length > 0
 
     - name: Record the synced snapshot
-      ansible.builtin.copy:
-        dest: "{{ sync_record_path }}"
-        content: |
+      community.general.write_binary_file:
+        path: "{{ sync_record_path }}"
+        content: "{{ sync_record_content | b64encode }}"
+        mode: "u=rw,g=r,o=r"
+      vars:
+        sync_record_content: |
           commit={{ snapshot_commit }}
           dirty={{ snapshot_dirty | lower }}
           synced_at={{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}
-        mode: "u=rw,g=r,o=r"

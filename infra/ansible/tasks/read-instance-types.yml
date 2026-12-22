@@ -8,7 +8,7 @@
   vars:
     instance_query: >-
       InstanceTypes[].{type: InstanceType, architectures: ProcessorInfo.SupportedArchitectures,
-      vcpus: VCpuInfo.DefaultVCpus, memory: MemoryInfo.SizeInMiB, metal: BareMetal,
+      vcpus: VCpuInfo.DefaultVCpus, memory: MemoryInfo.SizeInMiB, metal: BareMetal, boot_modes: SupportedBootModes,
       spot: contains(SupportedUsageClasses, 'spot'), burstable: BurstablePerformanceSupported}
   register: machines_descriptions
   changed_when: false

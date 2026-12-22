@@ -24,7 +24,7 @@ class OnlineCPUTests(unittest.TestCase):
             bash_env = Path(directory) / "limits"
             bash_env.write_text("ulimit() { printf '80\\n'; return 0; }\n")
             return subprocess.run(
-                [TOOLS / "run-with-priority", "benchmark"],
+                [TOOLS / "run-with-priority.sh", "benchmark"],
                 env={
                     "PATH": directory + os.pathsep + os.environ["PATH"],
                     "BASH_ENV": str(bash_env),

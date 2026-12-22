@@ -6,6 +6,56 @@ variable "region" {
   type = string
 }
 
+variable "launch_max_retries" {
+  type    = number
+  default = null
+}
+
+variable "tag_source" {
+  type        = bool
+  default     = true
+  description = "Keep the original tag set when extending or updating SSH on sessions created before the source tag."
+}
+
+variable "image" {
+  type = object({
+    id              = string
+    source_id       = string
+    mode            = string
+    swift_version   = string
+    swiftly_version = string
+    swiftly_sha256  = optional(string)
+    build_id        = optional(string)
+  })
+  default = null
+
+  validation {
+    condition = var.image == null ? true : alltrue([
+      for id in [var.image.id, var.image.source_id] : can(regex("^ami-([0-9a-f]{8}|[0-9a-f]{17})$", id))
+    ])
+    error_message = "The image ID and source ID must be EC2 AMI IDs."
+  }
+
+  validation {
+    condition = var.image == null ? true : (
+      var.image.mode == "builder" ? try(length(trimspace(var.image.build_id)) > 0, false) : var.image.build_id == null
+    )
+    error_message = "Supply a build ID only for a builder."
+  }
+
+  validation {
+    condition = var.image == null ? true : alltrue([
+      for version in [var.image.swift_version, var.image.swiftly_version] : can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", version))
+    ])
+    error_message = "The Swift and Swiftly pins must be exact versions such as 6.4.4 or 1.2.0."
+  }
+
+  validation {
+    condition     = try(var.image.swiftly_sha256, null) == null || can(regex("^[0-9a-f]{64}$", var.image.swiftly_sha256))
+    error_message = "The Swiftly SHA-256 checksum must contain 64 lowercase hexadecimal characters."
+  }
+}
+
 variable "instance_type" {
   type = string
 
@@ -15,12 +65,32 @@ variable "instance_type" {
   }
 }
 
-variable "hours" {
-  type = number
+variable "root_volume_size_gib" {
+  type     = number
+  default  = 20
+  nullable = false
 
   validation {
-    condition     = var.hours == floor(var.hours) && var.hours >= 1
-    error_message = "hours must be a whole number of at least 1."
+    condition     = var.root_volume_size_gib == floor(var.root_volume_size_gib) && var.root_volume_size_gib <= 65536
+    error_message = "root_volume_size_gib must be a whole number no greater than 65536."
+  }
+}
+
+variable "hours" {
+  type        = number
+  default     = null
+  description = "Lifetime in older saved session files."
+}
+
+variable "minutes" {
+  type    = number
+  default = null
+
+  validation {
+    condition = var.minutes == null ? try(var.hours >= module.constants.min_hours, false) : (
+      var.hours == null && var.minutes == floor(var.minutes) && var.minutes >= ceil(module.constants.min_hours * 60)
+    )
+    error_message = "Supply a lifetime of at least ${ceil(module.constants.min_hours * 60)} minutes, in hours or whole minutes."
   }
 }
 
@@ -45,6 +115,15 @@ variable "hourly_price_usd" {
     condition     = can(regex("^[0-9]+(\\.[0-9]+)?$", var.hourly_price_usd))
     error_message = "hourly_price_usd must be a plain decimal number, for example 1.234."
   }
+}
+
+variable "additional_prices" {
+  type = object({
+    disk_hourly_usd         = optional(string)
+    gp3_monthly_usd_per_gib = optional(string)
+    ipv4_hourly_usd         = optional(string)
+  })
+  default = null
 }
 
 variable "alert_cost_summary" {

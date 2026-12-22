@@ -23,8 +23,9 @@
       ansible.builtin.import_tasks: read-instance-types.yml
 
     - name: read-session-hardware | Look up the processor names
-      ansible.builtin.import_tasks: read-on-demand-prices.yml
+      ansible.builtin.import_tasks: read-machine-data.yml
       vars:
+        machine_reads: [on_demand]
         pricing_optional: true
       when: machines_descriptions.rc == 0
 

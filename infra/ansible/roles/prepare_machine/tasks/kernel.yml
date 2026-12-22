@@ -1,0 +1,10 @@
+---
+- name: kernel | Read the running kernel command line
+  ansible.builtin.command: cat /proc/cmdline
+  register: prepare_machine_cmdline
+  changed_when: false
+
+- name: kernel | Identify missing benchmark kernel parameters
+  ansible.builtin.set_fact:
+    prepare_machine_missing_kernel_parameters: >-
+      {{ prepare_machine_kernel_parameters | difference(prepare_machine_cmdline.stdout.split()) | sort }}

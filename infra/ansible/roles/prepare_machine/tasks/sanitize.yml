@@ -1,0 +1,41 @@
+---
+- name: sanitize | Verify the SSH connection to the builder
+  ansible.builtin.assert:
+    that:
+      - ansible_connection | default('ssh') in ['ssh', 'ansible.builtin.ssh']
+    fail_msg: Image cleanup requires an SSH connection to the verified builder.
+    quiet: true
+  when: bench_builder
+
+- name: sanitize | Remove builder keys and temporary data, then verify cleanup
+  ansible.builtin.shell:
+    cmd: "{{ lookup('ansible.builtin.file', role_path ~ '/files/sanitize-image.sh') }}"
+    executable: /bin/bash
+  vars:
+    ansible_pipelining: true
+    prepare_machine_builder_outputs: "{{ hostvars['localhost'].bench_session_outputs }}"
+  environment:
+    TMPDIR: /run
+    BENCHMARK_USER: "{{ prepare_machine_benchmark_user }}"
+    BENCHMARK_CHECKOUT: "{{ bench_project }}"
+    BUILDER_ACCOUNT_ID: "{{ prepare_machine_builder_outputs.account_id }}"
+    BUILDER_IMAGE_ID: "{{ prepare_machine_builder_outputs.image.id }}"
+    BUILDER_INSTANCE_ID: "{{ prepare_machine_builder_outputs.instance_id }}"
+    BUILDER_REGION: "{{ hostvars['localhost'].bench_region }}"
+  changed_when: true
+  become: true
+  when: bench_builder
+  register: prepare_machine_cleanup
+
+- name: sanitize | Record successful cleanup in the local builder directory
+  ansible.builtin.copy:
+    dest: "{{ bench_session_dir }}/image-ready.json"
+    content: >-
+      {{ {'instance_id': hostvars['localhost'].bench_session_outputs.instance_id,
+          'build_id': bench_build.image.build_id} | to_json }}
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  when:
+    - bench_builder
+    - prepare_machine_cleanup.rc | default(-1) == 0

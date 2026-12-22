@@ -1,19 +1,67 @@
 ---
 - name: launch-machine | Create the instance with Terraform
+  vars:
+    up_capacity_minutes: 4
+    up_capacity_delay: 30
+    up_capacity_retries: 1
+    up_ec2_request_attempts: 3
+    up_capacity_retries_exhausted: "{{ up_launch.attempts | default(1) > up_capacity_retries }}"
+    up_launch_code: "{{ up_launch.stderr | default('', true) | bench_launch_error_code }}"
+    up_launch_target: >-
+      {{ up_instance_type | bench_color('value') }} in
+      {{ up_availability_zone | default(up_zone, true) | default(bench_region, true) | bench_color('value') }}
   block:
+    - name: launch-machine | Set the deadline for capacity retries
+      ansible.builtin.set_fact:
+        up_capacity_deadline: "{{ now().timestamp() | int + up_capacity_minutes * 60 }}"
+      vars:
+        ansible_callback_diy_runner_on_ok_msg: ""
+
+    - name: launch-machine | Announce instance creation
+      ansible.builtin.debug:
+        msg: "  {{ 'Creating' | bench_color('progress') }} the instance…"
+      when: not ansible_check_mode
+
     - name: launch-machine | Apply the session stack
       cloud.terraform.terraform:
         project_path: "{{ bench_terraform_dir }}"
         state: present
+        variables:
+          launch_max_retries: "{{ up_ec2_request_attempts }}"
         variables_files:
           - "{{ bench_tfvars_file }}"
+      environment:
+        TF_CLI_ARGS_plan: "{{ (lookup('ansible.builtin.env', 'TF_CLI_ARGS_plan') ~ ' -replace=time_offset.deadline') | trim }}"
       register: up_launch
       failed_when: up_launch is failed or up_launch.state != 'present'
+      retries: "{{ up_capacity_retries }}"
+      delay: "{{ up_capacity_delay }}"
+      until: >-
+        up_launch is succeeded or up_launch_code != 'InsufficientInstanceCapacity' or
+        up_capacity_retries_exhausted or now().timestamp() + up_capacity_delay >= up_capacity_deadline
       no_log: true
       vars:
-        ansible_callback_diy_playbook_on_task_start_msg: "  {{ 'Creating' | bench_color('progress') }} the instance…"
+        ansible_callback_diy_runner_retry_msg: >-
+          {%- set result = ansible_callback_diy.result.output -%}
+          {%- set notice %}  {{ 'InsufficientInstanceCapacity' | bench_color('warning') }} ·
+          EC2 has no capacity for {{ up_launch_target }} ·
+          Will retry in {{ up_capacity_delay }}s
+          (attempt {{ result.attempts }}, {{ up_capacity_minutes }} min limit){%- endset -%}{{ notice | bench_live_message(bench_builder) }}
         ansible_callback_diy_runner_on_failed_msg: ""
   rescue:
+    - name: launch-machine | Report why capacity retries stopped
+      ansible.builtin.debug:
+        msg: |-
+          {% if up_capacity_retries_exhausted %}
+          {{ ('Reached the limit of ' ~ (up_capacity_retries + 1) ~ ' launch attempts.') | bench_color('warning') }}
+          {% else %}
+          {{ ('Launch attempt ' ~ up_launch.attempts ~ ' failed.') | bench_color('warning') }} No time to retry within the {{ up_capacity_minutes }} min limit.
+          {% endif %}
+          Terraform allows up to {{ up_ec2_request_attempts }} attempts per EC2 request.
+      vars:
+        bench_live_progress: "{{ bench_builder }}"
+      when: up_launch_code == 'InsufficientInstanceCapacity'
+
     - name: launch-machine | Clean up the failed launch
       ansible.builtin.include_tasks: clean-up-failed-launch.yml
 
@@ -22,4 +70,5 @@
     msg: "{{ bench_billing_notice }}"
   vars:
     bench_billing_message: You're now being billed for it.
+    bench_live_progress: "{{ bench_builder }}"
   when: not ansible_check_mode
