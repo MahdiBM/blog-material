@@ -67,7 +67,7 @@ class MachineListAliasTests(unittest.TestCase):
         master, slave = pty.openpty() if terminal else (None, subprocess.PIPE)
         try:
             result = subprocess.run(
-                [str(INFRA / "list-machines.sh"), *arguments],
+                [str(INFRA / "scripts" / "list-machines.sh"), *arguments],
                 cwd=self.root, env=self.env, text=True, stdout=slave, stderr=subprocess.PIPE, timeout=10,
             )
             self.assertEqual(result.returncode, 0, result.stderr)

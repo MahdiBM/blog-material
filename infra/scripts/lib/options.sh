@@ -10,6 +10,7 @@ IFS=$'\n\t'
 readonly min_hours=0.33
 readonly min_duration='20 minutes'
 readonly max_hours=30
+readonly default_hours=0.5
 
 option_usage() {
   local -r target="${1:?missing Make target}"
@@ -67,7 +68,7 @@ option_help() {
     up)
       printf '  %-31s %s\n' \
         '-t, --type TYPE' 'EC2 type for a new session' \
-        '-H, --hours HOURS' "initial session length ($min_duration to $max_hours hours, default 1 hour)" \
+        '-H, --hours HOURS' "initial session length ($min_duration to $max_hours hours, default $default_hours hours)" \
         '-m, --market {spot,on-demand}' 'Spot Instance (default) or On-Demand Instance' \
         '-z, --zone ZONE' 'availability zone, e.g. us-east-2b'
       ;;

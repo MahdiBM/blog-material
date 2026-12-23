@@ -197,7 +197,7 @@ class TerminalColorTests(unittest.TestCase):
                 self.assertNotIn("surplus CPU", listing)
                 self.assertIn(heading + "TYPE", listing)
                 self.assertIn(heading + "SESSION NAME", overview)
-                self.assertIn(command + "./infra/list-machines.sh --help", listing)
+                self.assertIn(command + "./infra/scripts/list-machines.sh --help", listing)
                 self.assertIn(command + "`make up`\033[0m", message)
                 self.assertIn(command + "`--name`\033[0m", message)
 
@@ -276,7 +276,7 @@ class SpotOfferTests(unittest.TestCase):
 
         self.assertIn(
             "To launch the cheapest Spot Instance with full CPU counters ($0.2500/h), run\n"
-            "  make up ARGS='--name instance-m8g --type m8g.metal --hours 1 --market spot'",
+            "  make up ARGS='--name instance-m8g --type m8g.metal --market spot'",
             table,
         )
         self.assertRegex(table, r"c8g\.metal\s+arm64\s+-\s+-\s+full")

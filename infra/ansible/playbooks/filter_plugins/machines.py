@@ -308,7 +308,7 @@ def launch_command(name, palette):
     command = palette.get("command")
     family = name.split(".", 1)[0]
     prefix = highlight(f"  make up ARGS='--name instance-{family} --type ", command, bold=True)
-    suffix = highlight(" --hours 1 --market spot'", command, bold=True)
+    suffix = highlight(" --market spot'", command, bold=True)
     return prefix + machine_name(name, palette) + suffix
 
 
@@ -542,7 +542,7 @@ def benchmark_machines(descriptions, zones, spot_prices, pricing, region, option
 
     palette = options["palette"]
     location = highlight(region, palette.get("value"), bold=True)
-    help_command = highlight("./infra/list-machines.sh --help", palette.get("command"), bold=True)
+    help_command = highlight("./infra/scripts/list-machines.sh --help", palette.get("command"), bold=True)
     type_label = "type" if len(rows) == 1 else "types"
     lines = [f"{location} · {len(rows)} Linux {type_label} · USD/hour per instance · {help_command}", ""]
     disk, ipv4 = additional_prices(options, datetime.now(UTC))

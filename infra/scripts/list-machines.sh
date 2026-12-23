@@ -14,7 +14,7 @@ usage() {
     reset=$'\033[0m'
   fi
   cat <<USAGE
-${cyan}infra/list-machines.sh${reset} [options]
+${cyan}infra/scripts/list-machines.sh${reset} [options]
 ${cyan}make list-machines${reset} ARGS='[options]'
 
 Compare Linux EC2 instance types in the AWS profile's region, cheapest Spot price first.
@@ -36,7 +36,7 @@ in that region over the last 30 days. A dash means no data.
 
 NO_COLOR=1 disables terminal colors.
 
-Example: ${cyan}./infra/list-machines.sh --min-gen 7 --family c,m --pmu${reset}
+Example: ${cyan}./infra/scripts/list-machines.sh --min-gen 7 --family c,m --pmu${reset}
 USAGE
   return 0
 }
@@ -49,8 +49,8 @@ fatal() {
     cyan=$'\033[1;36m'
     reset=$'\033[0m'
   fi
-  printf 'infra/list-machines.sh: %s%s%s\n' "$red" "$message" "$reset" >&2
-  printf "%s\`./infra/list-machines.sh --help\`%s shows the available options.\n" "$cyan" "$reset" >&2
+  printf 'infra/scripts/list-machines.sh: %s%s%s\n' "$red" "$message" "$reset" >&2
+  printf "%s\`./infra/scripts/list-machines.sh --help\`%s shows the available options.\n" "$cyan" "$reset" >&2
   exit 2
 }
 
@@ -160,7 +160,7 @@ if [[ $truecolor == true ]]; then
 fi
 readonly MACHINES_BACKGROUND progress
 
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 status=0
 output=$(make --no-print-directory --silent list-machine-prices ARGS=) || status=$?
 readonly output status

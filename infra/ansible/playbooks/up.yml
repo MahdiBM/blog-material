@@ -24,7 +24,7 @@
       Create a new session with `make up ARGS='--name <name> --type <instance-type>'`.
       To resume an existing session, omit --type: `make up ARGS='--name <name>'`.
       --type has the form family.size
-      --hours must be between {{ bench_min_hours | bench_minutes }} minutes and {{ bench_max_hours }} hours (default {{ bench_default_hours }} hour)
+      --hours must be between {{ bench_min_hours | bench_minutes }} minutes and {{ bench_max_hours }} hours (default {{ bench_default_hours }} hours)
       --market is {{ bench_markets | join(' or ') }}, {{ bench_default_market }} by default. This setup caps the Spot price at the On-Demand price.
       --zone is an availability zone such as eu-central-1a
       --ssh-ip is self-ip (default) or comma-separated IPv4/IPv6 CIDRs including at least one IPv4 range

@@ -48,7 +48,7 @@ BAKED_FILES = (
     "roles/benchmark_tools/tasks/verify.yml",
     "roles/benchmark_tools/files/reserve-benchmark-cpus.sh",
     "roles/benchmark_tools/files/run-with-priority.sh",
-    "roles/benchmark_tools/files/set-perf-mode.sh",
+    "roles/benchmark_tools/files/perf-mode.sh",
     "roles/install_swift/tasks/install-swiftly.yml",
     "roles/install_swift/tasks/install-toolchains.yml",
     "roles/install_swift/tasks/verify-toolchain.yml",

@@ -63,7 +63,7 @@ aws:
 	@$(call aws,$(ARGS))
 
 list-machines:
-	@./infra/list-machines.sh $(ARGS)
+	@./infra/scripts/list-machines.sh $(ARGS)
 
 session_commands := up extend sync ssh status down
 playbook_commands := prepare-for-bootstrap check-quota list-machine-prices

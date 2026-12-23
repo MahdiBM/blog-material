@@ -26,7 +26,7 @@ set -- \
   "make up ARGS='-n <name>'" 'resume setup of an existing session' \
   '    -n, --name <name>' 'choose a session name, also used as the instance hostname' \
   '    -t, --type <type>' 'launch a new instance, omit to resume' \
-  '    -H, --hours <hours>' "set the session length ($min_duration to $max_hours hours, default 1 hour)" \
+  '    -H, --hours <hours>' "set the session length ($min_duration to $max_hours hours, default $default_hours hours)" \
   '    -m, --market <name>' 'choose spot (default) or on-demand' \
   '    -z, --zone <zone>' 'choose an availability zone' \
   '    -s, --ssh-ip <ranges>' 'allow SSH from self-ip or comma-separated CIDRs' \

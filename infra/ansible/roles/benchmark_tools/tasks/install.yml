@@ -1,25 +1,25 @@
 ---
-- name: install | Copy set-perf-mode script
+- name: install | Copy perf-mode script
   community.general.write_binary_file:
-    path: /usr/bin/set-perf-mode
-    content: "{{ lookup('community.general.binary_file', role_path ~ '/files/set-perf-mode.sh') }}"
+    path: /usr/bin/perf-mode
+    content: "{{ lookup('community.general.binary_file', role_path ~ '/files/perf-mode.sh') }}"
     owner: root
     group: root
     mode: "u=rwx,g=rx,o=rx"
   tags:
-    - set_perf_mode
+    - perf_mode
 
-- name: install | Install set-perf-mode service unit
+- name: install | Install perf-mode service unit
   community.general.write_binary_file:
-    path: /etc/systemd/system/set-perf-mode.service
-    content: "{{ benchmark_tools_set_perf_mode_service | b64encode }}"
+    path: /etc/systemd/system/perf-mode.service
+    content: "{{ benchmark_tools_perf_mode_service | b64encode }}"
     owner: root
     group: root
     mode: "u=rw,g=r,o=r"
   vars:
-    benchmark_tools_set_perf_mode_service: |
+    benchmark_tools_perf_mode_service: |
       [Unit]
-      Description=Apply performance mode for benchmarks
+      Description=Apply stable mode for benchmarks
       After=basic.target
       Before=ssh.service
 
@@ -27,20 +27,20 @@
       Type=oneshot
       RemainAfterExit=true
       User={{ ansible_user }}
-      ExecStart=/usr/bin/set-perf-mode performance
+      ExecStart=/usr/bin/perf-mode set stable
 
       [Install]
       WantedBy=multi-user.target
   tags:
-    - set_perf_mode
+    - perf_mode
 
-- name: install | Enable performance mode at boot
+- name: install | Enable stable mode at boot
   ansible.builtin.systemd_service:
-    name: set-perf-mode.service
+    name: perf-mode.service
     enabled: true
     daemon_reload: true
   tags:
-    - set_perf_mode
+    - perf_mode
 
 - name: install | Copy run-with-priority script
   community.general.write_binary_file:
