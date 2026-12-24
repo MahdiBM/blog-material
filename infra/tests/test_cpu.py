@@ -111,7 +111,7 @@ fi
                 self.assertEqual(self.assert_mode(mode), "")
 
     def test_get_reports_unknown_when_governors_do_not_identify_a_mode(self):
-        self.assert_mode("unknown", status=1)
+        self.latency.write_bytes(struct.pack("=i", 1))
         first_governor = self.write_cpu("cpufreq/policy0/scaling_governor", "schedutil")
         self.assert_mode("unknown", status=1)
         first_governor.write_text("performance\n")
@@ -123,6 +123,34 @@ fi
         governor_path.rmdir()
         governor_path.write_text("powersave\n")
         self.assert_mode("unknown", status=1)
+
+    def test_get_reports_unknown_with_only_matching_latency(self):
+        for mode, latency in [("stable", 1), ("burstable", 200)]:
+            with self.subTest(mode=mode):
+                self.latency.write_bytes(struct.pack("=i", latency))
+                error = self.assert_mode("unknown", status=1)
+                self.assertIn("no cpufreq governor or CPU boost control", error)
+                self.assertIn(f"{latency} µs matches {mode} mode", error)
+                self.assertIn("WARNING: Latency alone cannot confirm the mode", error)
+
+    def test_get_reports_boost_state_without_governors(self):
+        self.write_cpu("intel_pstate/no_turbo", 1)
+        self.latency.write_bytes(struct.pack("=i", 1))
+        error = self.assert_mode("unknown", status=1)
+        self.assertIn("no cpufreq governor", error)
+        self.assertNotIn("or CPU boost control", error)
+        self.assertRegex(error, r"CPU boost[^\n]*disabled")
+
+    def test_get_reports_unknown_without_governors_or_recognized_latency(self):
+        self.assertIn("cpufreq", self.assert_mode("unknown", status=1).lower())
+
+        self.latency.write_bytes(struct.pack("=i", 73))
+        self.assertIn("73", self.assert_mode("unknown", status=1))
+
+        self.latency.write_bytes(struct.pack("=i", 1)[:-1])
+        error = self.assert_mode("unknown", status=1).lower()
+        self.assertIn("latency", error)
+        self.assertIn("read", error)
 
     def test_get_checks_controls_without_changing_the_mode(self):
         for mode, governor, boost_value, latency, other_latency, boost_warning in [

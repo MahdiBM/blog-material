@@ -176,8 +176,11 @@ class BuilderLog:
             try:
                 end = self._file.tell()
                 start = max(start, end - 8192)
-                tail = os.pread(self._file.fileno(), end - start, start).decode(errors="replace").strip()
-                diagnostics = "\n".join(tail.splitlines()[-20:])
+                tail = os.pread(self._file.fileno(), end - start, start).decode(errors="replace")
+                failures = re.findall(r"^  (✗ .*(?:\n+    .*)*)", tail, re.MULTILINE)
+                if failures:
+                    tail = "\n".join(failures)
+                diagnostics = "\n".join(tail.strip().splitlines()[-20:])
             except (OSError, ValueError):
                 pass
         stopped = "" if self.safe_to_clean else "\nCould not verify that the command group stopped."

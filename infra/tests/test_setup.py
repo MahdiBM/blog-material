@@ -462,6 +462,42 @@ echo '{"toolchains":[{"version":{"name":"6.6.1"},"isDefault":false}]}'
                 self.assertEqual(result.returncode, 0, output)
                 self.assertEqual(output.count("Upgrading packages…"), int(builder and not check), output)
 
+    def test_masking_background_units_retries_ssh_and_reports_the_unreachable_unit(self):
+        source = ANSIBLE / "roles/prepare_machine/tasks/provision.yml"
+        mask_units = next(task for task in yaml.safe_load(source.read_text()) if "ansible.builtin.systemd_service" in task)
+        playbook = self.root / "prepare.yml"
+        playbook.write_text(json.dumps([{
+            "hosts": "fixture", "connection": "ssh", "gather_facts": False, "become": True, "tasks": [mask_units],
+        }]))
+        ssh = self.bin_dir / "ssh"
+        trace = self.root / "ssh.log"
+        self.executable(ssh, r"""
+printf '%s\n' "$*" >> "$TEST_SSH_TRACE"
+printf 'test connection closed\n' >&2
+exit 255
+""")
+        result = subprocess.run(
+            ["ansible-playbook", "-i", "fixture,", str(playbook), "-e", json.dumps({
+                "ansible_user": "ubuntu", "ansible_python_interpreter": "/usr/bin/python3",
+                "ansible_ssh_executable": str(ssh), "prepare_machine_masked_units": ["first.timer", "second.service"],
+            })],
+            cwd=ANSIBLE, text=True, capture_output=True,
+            env={
+                **os.environ, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_HOME": str(self.root / "ansible-home"),
+                "TEST_SSH_TRACE": str(trace),
+            },
+        )
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 4, output)
+        attempts = trace.read_text().splitlines()
+        self.assertEqual(len(attempts), 2, attempts)
+        for attempt in attempts:
+            self.assertIn("ConnectTimeout=30", attempt.split())
+        self.assertIn("first.timer", output)
+        self.assertIn("test connection closed", output)
+        self.assertNotIn("second.service", output)
+        self.assertNotIn("All items completed", output)
+
     def run_sanitation_guard(self, instance_id):
         self.executable(
             self.bin_dir / "curl",

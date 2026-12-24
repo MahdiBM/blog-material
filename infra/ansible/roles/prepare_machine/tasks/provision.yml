@@ -62,6 +62,15 @@
     enabled: false
     masked: true
   loop: "{{ prepare_machine_masked_units }}"
+  loop_control:
+    break_when: prepare_machine_mask_result is unreachable
+  vars:
+    ansible_ssh_timeout: 30
+    ansible_ssh_retries: 1
+    ansible_callback_diy_runner_item_on_failed_msg: |-
+      {% set result = ansible_callback_diy.result %}  {{ '✗' | bench_color('error') }} {{ result.task_name }} · {{ result.output.item }}
+          {{ result.output.msg | bench_message | indent(4) }}
+    ansible_callback_diy_runner_on_unreachable_msg: ""
   register: prepare_machine_mask_result
   failed_when:
     - prepare_machine_mask_result is failed

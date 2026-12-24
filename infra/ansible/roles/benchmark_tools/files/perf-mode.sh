@@ -47,12 +47,24 @@ readonly cpufreq_path=/sys/devices/system/cpu/cpufreq
 readonly intel_pstate_no_turbo_path=/sys/devices/system/cpu/intel_pstate/no_turbo
 readonly cpu_dma_latency_path=/dev/cpu_dma_latency
 readonly stable_governor=performance burstable_governor=powersave
+readonly stable_latency=1 burstable_latency=200
+
+if [[ -e "${cpufreq_path}/boost" ]]; then
+  readonly boost_path="${cpufreq_path}/boost" boost_name="cpufreq boost" boost_enabled=1
+elif [[ -e "${intel_pstate_no_turbo_path}" ]]; then
+  readonly boost_path="${intel_pstate_no_turbo_path}" boost_name="intel_pstate no_turbo" boost_enabled=0
+else
+  readonly boost_path=''
+fi
 
 current_mode() {
   local -ar policies=("${cpufreq_path}"/policy*)
   local policy governor previous_governor=''
 
-  [[ "${#policies[@]}" -gt 0 ]] || fatal "No cpufreq policies found."
+  if [[ "${#policies[@]}" -eq 0 ]]; then
+    report_without_governor
+    return 1
+  fi
 
   for policy in "${policies[@]}"; do
     if ! IFS= read -r governor 2>/dev/null < "${policy}/scaling_governor" || [[ -z "${governor}" ]]; then
@@ -72,32 +84,66 @@ current_mode() {
   return 0
 }
 
-check_pm_qos() {
-  local -r latency="${1:?check_pm_qos requires a cpu_dma_latency value}"
+report_without_governor() {
+  local latency matching_mode
+
+  if [[ -n "${boost_path}" ]]; then
+    log "This host exposes no cpufreq governor."
+    check_boost_control "${boost_path}"
+  else
+    log "This host exposes no cpufreq governor or CPU boost control."
+  fi
+
+  if [[ ! -e "${cpu_dma_latency_path}" ]]; then
+    log "PM QoS CPU latency is unavailable on this host."
+    return 0
+  fi
+
+  latency="$(read_cpu_latency)" || return 0
+  case "${latency}" in
+    "${stable_latency}") matching_mode=stable ;;
+    "${burstable_latency}") matching_mode=burstable ;;
+    *)
+      warn "The effective PM QoS latency of ${latency} µs matches neither stable nor burstable mode."
+      return 0
+      ;;
+  esac
+
+  log "The effective PM QoS latency of ${latency} µs matches ${cyan}${matching_mode}${reset} mode."
+  warn "Latency alone cannot confirm the mode."
+  return 0
+}
+
+read_cpu_latency() {
   local -a read_latency=(/usr/bin/od -Ad -N4 -td4 "${cpu_dma_latency_path}")
   local -r four_byte_read='^0+[[:space:]]+(-?[0-9]+)[[:space:]]+0*4$'
   local output
 
-  [[ -e "${cpu_dma_latency_path}" ]] || return 0
   if [[ ! -r "${cpu_dma_latency_path}" ]]; then
     read_latency=(sudo -n "${read_latency[@]}")
   fi
 
   if ! output="$("${read_latency[@]}" 2>/dev/null)" || [[ ! "${output}" =~ ${four_byte_read} ]]; then
     warn "Failed to read the effective CPU latency from '${cpu_dma_latency_path}'."
-  elif [[ "${BASH_REMATCH[1]}" != "${latency}" ]]; then
-    warn "Effective CPU latency is ${BASH_REMATCH[1]} µs, expected ${latency} µs."
+    return 1
   fi
+  printf -- '%s\n' "${BASH_REMATCH[1]}"
   return 0
 }
 
 check_boost_control() {
   local -r path="${1:?check_boost_control requires a path}"
-  local -r expected="${2:?check_boost_control requires 0 or 1}"
+  local -r expected="${2:-}"
   local actual
 
   if ! IFS= read -r actual 2>/dev/null < "${path}" || [[ "${actual}" != [01] ]]; then
     warn "Failed to read CPU boost from '${path}'."
+  elif [[ -z "${expected}" ]]; then
+    if [[ "${actual}" == "${boost_enabled}" ]]; then
+      log "CPU boost is enabled."
+    else
+      log "CPU boost is disabled."
+    fi
   elif [[ "${actual}" != "${expected}" ]]; then
     if [[ "${cpufreq_boost}" == 0 ]]; then
       warn "CPU boost is enabled, expected disabled."
@@ -181,20 +227,24 @@ esac
 readonly mode
 
 case "${mode}" in
-  stable) readonly cpufreq_governor="${stable_governor}" cpu_dma_latency=1 cpufreq_boost=0 intel_pstate_no_turbo=1 ;;
-  burstable) readonly cpufreq_governor="${burstable_governor}" cpu_dma_latency=200 cpufreq_boost=1 intel_pstate_no_turbo=0 ;;
+  stable)
+    readonly cpufreq_governor="${stable_governor}" cpu_dma_latency="${stable_latency}"
+    readonly cpufreq_boost=0 intel_pstate_no_turbo=1
+    ;;
+  burstable)
+    readonly cpufreq_governor="${burstable_governor}" cpu_dma_latency="${burstable_latency}"
+    readonly cpufreq_boost=1 intel_pstate_no_turbo=0
+    ;;
   *)
     error "Unknown mode '${mode}'."
     usage
     ;;
 esac
 
-if [[ -e "${cpufreq_path}/boost" ]]; then
-  readonly boost_path="${cpufreq_path}/boost" boost_name="cpufreq boost" boost_value="${cpufreq_boost}"
-elif [[ -e "${intel_pstate_no_turbo_path}" ]]; then
-  readonly boost_path="${intel_pstate_no_turbo_path}" boost_name="intel_pstate no_turbo" boost_value="${intel_pstate_no_turbo}"
+if [[ "${boost_path}" == "${intel_pstate_no_turbo_path}" ]]; then
+  readonly boost_value="${intel_pstate_no_turbo}"
 else
-  readonly boost_path=''
+  readonly boost_value="${cpufreq_boost}"
 fi
 
 if [[ "${action}" == get ]]; then
@@ -202,7 +252,10 @@ if [[ "${action}" == get ]]; then
   if [[ -n "${boost_path}" ]]; then
     check_boost_control "${boost_path}" "${boost_value}"
   fi
-  check_pm_qos "${cpu_dma_latency}"
+  if [[ -e "${cpu_dma_latency_path}" ]] && effective_latency="$(read_cpu_latency)" \
+    && [[ "${effective_latency}" != "${cpu_dma_latency}" ]]; then
+    warn "Effective CPU latency is ${effective_latency} µs, expected ${cpu_dma_latency} µs."
+  fi
   exit 0
 fi
 
