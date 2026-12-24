@@ -189,6 +189,8 @@ parse_options() {
       type)
         if [[ ! $value =~ ^[a-z0-9-]+\.[a-z0-9-]+$ ]]; then
           option_error 'argument -t/--type: expected an EC2 instance type like c9gd.medium'
+        elif [[ $value == mac* ]]; then
+          option_error 'argument -t/--type: EC2 Mac instances are unsupported. They require a Dedicated Host for at least 24 hours, which makes them a poor fit for short benchmarks.'
         fi
         ;;
       hours|additional_hours)

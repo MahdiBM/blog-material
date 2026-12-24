@@ -412,6 +412,11 @@ Here are a few of them.
   - Some non-metal sizes also have all hardware counters ([AWS Graviton performance runbook](https://aws.github.io/graviton/perfrunbook/debug_hw_perf.html)) but it typically doesn't help the pricing anyway.
   - Some other small instances like `c9gd.medium` which can cost only $0.005 / hour as a Spot Instance also support most PMUs.
 - `nosmt` which is set on all instances disables Simultaneous Multithreading (aka Hyper-threading) so will halve the CPU count number for most Intel and some AMD instances which have 2 threads per core.
+- [EC2 Mac instances](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-mac-instances.html) aren't supported.
+  - You can't rent a Mac instance for less than 24 hours.
+  - They'll require additional AMI costs which most users will never use anyways.
+  - Furthermore, parts of the project will need to adjust themselves to macOS, such as scripts.
+  - So for now I've concluded Mac instances are not worth supporting.
 
 ## Known Limits
 

@@ -246,12 +246,12 @@ class SpotOfferTests(unittest.TestCase):
         })
 
     def test_list_keeps_regionally_offered_types_and_recommends_a_usable_offer(self):
-        names = ("c8g.metal", "m8g.metal")
+        names = ("c8g.metal", "m8g.metal", "mac2.metal")
         specs = json.dumps([
-            {"type": name, "architectures": ["arm64"], "metal": True, "spot": True, "vcpus": 64, "memory": 65536}
+            {"type": name, "architectures": ["arm64"], "metal": True, "spot": name != "mac2.metal", "vcpus": 64, "memory": 65536}
             for name in names
         ])
-        zones = machines.bench_machine_zones('["c8g.metal/az-a", "m8g.metal/az-b"]', '["az-b"]')
+        zones = machines.bench_machine_zones('["c8g.metal/az-a", "m8g.metal/az-b", "mac2.metal/az-b"]', '["az-b"]')
         prices = json.dumps([
             {"type": "c8g.metal", "zone": "az-a", "price": "0.01"},
             {"type": "m8g.metal", "zone": "az-b", "price": "0.25"},
@@ -269,6 +269,7 @@ class SpotOfferTests(unittest.TestCase):
 
         self.assertIn("You can broaden the filters", without_spot)
         self.assertNotIn("make up", without_spot)
+        self.assertNotIn("mac2.metal", table)
         self.assertIn("make list-machines ARGS=--help", no_match)
         self.assertNotIn("── INSTANCE TYPES", no_match)
         self.assertLess(table.index("make up"), table.index("── INSTANCE TYPES"))

@@ -499,7 +499,7 @@ def benchmark_machines(descriptions, zones, spot_prices, pricing, region, option
     cpu_width = len("Processor")
     for spec in json.loads(descriptions):
         name = spec["type"]
-        if name not in zones or (prefixes and not name.startswith(prefixes)):
+        if name.startswith("mac") or name not in zones or (prefixes and not name.startswith(prefixes)):
             continue
         generation = instance_generation(name)
         if options["max_gen"] and not generation:

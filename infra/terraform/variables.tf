@@ -63,6 +63,11 @@ variable "instance_type" {
     condition     = can(regex("^[a-z0-9-]+\\.[a-z0-9-]+$", var.instance_type))
     error_message = "instance_type must look like family.size, for example c7i.metal-24xl."
   }
+
+  validation {
+    condition     = !startswith(var.instance_type, "mac")
+    error_message = "EC2 Mac instances are unsupported. They require a Dedicated Host for at least 24 hours, which makes them a poor fit for short benchmarks."
+  }
 }
 
 variable "root_volume_size_gib" {

@@ -73,6 +73,18 @@ class SessionOptionsTests(unittest.TestCase):
             with self.subTest(flag=flag):
                 self.assertIn(f"unrecognized arguments: {flag}", self.assert_rejected("up", ["-n", "bench", flag]))
 
+    def test_up_rejects_ec2_mac_types(self):
+        for instance_type in ("mac1.metal", "mac2-m2pro.metal", "mac-m4.metal"):
+            with self.subTest(instance_type=instance_type):
+                error = self.assert_rejected("up", ["-n", "bench", "--type", instance_type])
+                self.assertIn("EC2 Mac instances are unsupported", error)
+                self.assertIn("Dedicated Host for at least 24 hours", error)
+
+    def test_up_accepts_non_mac_metal_type(self):
+        self.assertEqual(options.parse_options("up", ["-n", "bench", "--type", "m5.metal"]), (
+            {"session_name": "bench", "type": "m5.metal"}, [],
+        ))
+
     def test_ssh_ranges_use_canonical_network_addresses(self):
         self.assertEqual(options.ssh_ranges("192.0.2.17/24,2001:0DB8:1:0::A/64"), "192.0.2.0/24,2001:db8:1::/64")
         self.assertEqual(options.ssh_ranges("192.0.2.17/32,2001:db8::a/128"), "192.0.2.17/32,2001:db8::a/128")

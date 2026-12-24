@@ -58,6 +58,13 @@
         fail_msg: "{{ up_usage }}"
         quiet: true
 
+    - name: Reject EC2 Mac instances
+      ansible.builtin.fail:
+        msg: >-
+          EC2 Mac instances are unsupported. They require a Dedicated Host for at least 24 hours,
+          which makes them a poor fit for short benchmarks.
+      when: up_instance_type.startswith('mac')
+
     - name: Read the existing session
       ansible.builtin.import_tasks: ../tasks/read-session.yml
 

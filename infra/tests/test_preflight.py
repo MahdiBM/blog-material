@@ -919,6 +919,15 @@ class PreflightTests(unittest.TestCase):
                 if required:
                     self.assertLess(output.index("Rebooting for package updates"), output.index("Would reboot now"))
 
+    def test_up_rejects_mac_instances_before_aws(self):
+        self.responses["get-caller-identity"] = {"first": {}, "then": {}}
+        output = self.run_playbook(
+            "playbooks/up.yml", succeeds=False, session="ci", bench_options={"type": "mac-m4pro.metal", "market": "on-demand"},
+        )
+        self.assertIn("EC2 Mac instances are unsupported", output)
+        self.assertIn("Dedicated Host for at least 24 hours", output)
+        self.assertFalse((self.root / "get-caller-identity.called").exists(), output)
+
     def test_resume_requires_a_recorded_benchmark_ami_before_aws(self):
         self.responses["get-caller-identity"] = {"first": {}, "then": {}}
         for outputs in ({}, {"image": {"mode": "stock"}}):

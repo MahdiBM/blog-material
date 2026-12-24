@@ -218,6 +218,14 @@ run "invalid_hours" {
   }
   expect_failures = [var.minutes]
 }
+run "reject_mac_instance" {
+  command = plan
+  variables {
+    market        = "on-demand"
+    instance_type = "mac1.metal"
+  }
+  expect_failures = [var.instance_type]
+}
 run "on_demand" {
   command = plan
   variables {
