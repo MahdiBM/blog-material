@@ -6,6 +6,11 @@ import sys
 from pathlib import Path
 from subprocess import PIPE, run
 
+if __package__:
+    from .playbooks.filter_plugins.terminal import INLINE_CODE, bench_message
+else:
+    from playbooks.filter_plugins.terminal import INLINE_CODE, bench_message
+
 
 PARSER = Path(__file__).resolve().parents[1] / "scripts/parse-options.sh"
 STDERR_COLORS = {"red": "\033[1;31m", "yellow": "\033[1;33m", "blue": "\033[1;34m", "cyan": "\033[1;36m"}
@@ -18,7 +23,7 @@ def stderr_text(text, color=None):
         return text
     style = STDERR_COLORS[color] if color else ""
     reset = "\033[0m"
-    text = re.sub(r"`[^`\n]+`", STDERR_COLORS["cyan"] + r"\g<0>" + (style or reset), text)
+    text = INLINE_CODE.sub(STDERR_COLORS["cyan"] + r"\1" + (style or reset), text)
     return f"{style}{text}{reset}" if style else text
 
 
@@ -62,7 +67,7 @@ def parsed_arguments(target, arguments):
         result.check_returncode()
     parsed = json.loads(result.stdout)
     if "help" in parsed:
-        print(parsed["help"], end="")
+        print(bench_message(parsed["help"]), end="")
         raise SystemExit(0)
     return parsed
 

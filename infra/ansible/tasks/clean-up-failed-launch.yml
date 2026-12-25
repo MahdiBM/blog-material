@@ -93,15 +93,15 @@
 
       Your options are:
       {% if up_launch_code == 'InsufficientInstanceCapacity' %}
-      - Retry later with `{{ 'up' | bench_command }}`.
-      {% if up_market == 'spot' %}
-      - Switch to On-Demand with `--market on-demand` ({{ ('$' ~ (up_hourly_price_usd | bench_usd) ~ '/h') | bench_color('price') }}).
-        `{{ 'up' | bench_command(market='on-demand') }}`
+      - Retry the same command you were running.
       {% endif %}
-      {% endif %}
-      - Choose another instance type from `make list-machines` and pass it with `--type`.
       {% if up_other_offers | length > 0 %}
       - Try {{ up_other_offers[0].zone }} at {{ ('$' ~ (up_other_offers[0].price | bench_usd) ~ '/h') | bench_color('price') }} (last Spot price).
         `{{ 'up' | bench_command(zone=up_other_offers[0].zone) }}`
+      {% endif %}
+      - Choose another instance type from `make list-machines` and pass it with `--type`.
+      {% if up_launch_code == 'InsufficientInstanceCapacity' and up_market == 'spot' %}
+      - Switch to On-Demand with `--market on-demand` ({{ ('$' ~ (up_hourly_price_usd | bench_usd) ~ '/h') | bench_color('price') }}).
+        `{{ 'up' | bench_command(market='on-demand') }}`
       {% endif %}
       {% endif %}

@@ -184,7 +184,8 @@ class TerminalColorTests(unittest.TestCase):
                 command = f"\033[1;{palette['command']}m"
                 with patch.object(terminal, "PALETTE", palette):
                     title = terminal.bench_heading("INSTANCE TYPES")
-                    message = terminal.bench_message("Run `make up` with `--name`.")
+                    message = terminal.bench_message("Run `make aws ARGS='login'`, then `make status`.")
+                    self.assertEqual(terminal.bench_message("Unmatched `"), "Unmatched `")
                 options.update(root_volume_size_gib=20, bare_metal=True, palette=palette, table_heading=title)
                 options["additional_prices"] = {"disk_hourly_usd": "0.00215", "ipv4_hourly_usd": "0.005"}
                 listing = machines.benchmark_machines(specs, {"c8g.metal": ["az-a"]}, "[]", "", "eu-central-1", options)
@@ -198,14 +199,14 @@ class TerminalColorTests(unittest.TestCase):
                 self.assertIn(heading + "TYPE", listing)
                 self.assertIn(heading + "SESSION NAME", overview)
                 self.assertIn(command + "./infra/scripts/list-machines.sh --help", listing)
-                self.assertIn(command + "`make up`\033[0m", message)
-                self.assertIn(command + "`--name`\033[0m", message)
+                self.assertEqual(message, f"Run {command}make aws ARGS='login'\033[0m, then {command}make status\033[0m.")
 
     @patch.dict("os.environ", {"TERM": "xterm-256color", "NO_COLOR": "1"})
     def test_no_color_keeps_headings_and_commands_plain(self):
         with patch.object(terminal, "PALETTE", terminal.bench_palette(True, "dark")):
             self.assertEqual(terminal.bench_heading("INSTANCE TYPES"), "── INSTANCE TYPES ".ljust(60, "─"))
-            self.assertEqual(terminal.bench_message("Run `make up`."), "Run `make up`.")
+            message = "Run `make aws ARGS='login'`, then `make status`."
+            self.assertEqual(terminal.bench_message(message), message)
 
 
 class SpotOfferTests(unittest.TestCase):

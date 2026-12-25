@@ -158,10 +158,13 @@ class SessionOptionsTests(unittest.TestCase):
                 self.assertNotIn("\033", plain)
                 colored = self.assert_rejected("up", arguments, isatty=True)
                 self.assertIn("\033[1;36musage: make up", colored)
+                self.assertIn("before \033[1;36m--\033[0m and Ansible options", colored)
+                self.assertIn("e.g. \033[1;36m-- -v\033[0m.", colored)
                 self.assertIn(f"make up: \033[1;31merror: {reason}", colored)
                 if not arguments:
-                    self.assertIn("\033[1;36m`make status`\033[1;31m", colored)
-                self.assertEqual(re.sub(r"\033\[[0-9;]+m", "", colored), plain)
+                    self.assertIn("`make status` to list sessions.", plain)
+                    self.assertIn("\033[1;36mmake status\033[1;31m to list sessions.", colored)
+                self.assertEqual(re.sub(r"\033\[[0-9;]+m", "", colored), plain.replace("`", ""))
                 for setting in ({"NO_COLOR": "1"}, {"TERM": "dumb"}, {"PYTHON_COLORS": "0"}):
                     with patch.dict("os.environ", setting):
                         self.assertEqual(self.assert_rejected("up", arguments, isatty=True), plain)

@@ -142,6 +142,7 @@ def bench_ssh_ranges(text):
     return ",".join(bench_color(cidr, "error" if cidr.endswith("/0") else "value") for cidr in text.split(","))
 
 
+INLINE_CODE = re.compile(r"`([^`\n]+)`")
 MESSAGE_PREFIXES = {
     "WARNING:": "warning",
     "Error:": "error",
@@ -151,14 +152,14 @@ MESSAGE_PREFIXES = {
 }
 
 
-def bench_message(text):
-    if not PALETTE or not isinstance(text, str):
+def bench_message(text, *, inline_code=INLINE_CODE):
+    if not PALETTE or not isinstance(text, str) or os.environ.get("BENCH_BUILDER_PROGRESS"):
         return text
     for prefix, role in MESSAGE_PREFIXES.items():
         if text.startswith(prefix):
             text = bench_color(prefix, role) + text[len(prefix):]
             break
-    return re.sub(r"`[^`\n]+`", lambda match: bench_color(match[0], "command"), text)
+    return inline_code.sub(lambda match: bench_color(match[1], "command"), text)
 
 
 def bench_live_message(text, enabled=True):

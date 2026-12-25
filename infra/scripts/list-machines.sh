@@ -50,7 +50,7 @@ fatal() {
     reset=$'\033[0m'
   fi
   printf 'infra/scripts/list-machines.sh: %s%s%s\n' "$red" "$message" "$reset" >&2
-  printf "%s\`./infra/scripts/list-machines.sh --help\`%s shows the available options.\n" "$cyan" "$reset" >&2
+  printf '%s./infra/scripts/list-machines.sh --help%s shows the available options.\n' "${cyan:-\`}" "${reset:-\`}" >&2
   exit 2
 }
 

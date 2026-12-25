@@ -83,11 +83,12 @@ print(marker[4:] + notice)
                 ANSIBLE_FORCE_COLOR="0", ANSIBLE_NOCOLOR="0")
     def test_progress_and_billing_keep_terminal_colors_and_plain_logs(self):
         program = """
-from infra.ansible.playbooks.filter_plugins.terminal import bench_color, bench_live_message
+from infra.ansible.playbooks.filter_plugins.terminal import bench_color, bench_live_message, bench_message
 
 started = bench_color('12:00 UTC', 'value')
 billing = bench_color("You're now being billed for it.", 'warning')
 print(bench_live_message(f'── {started} ── The instance is up. {billing} ──'))
+print(bench_live_message(bench_message("Run `make aws ARGS='login'`, then `make status`.")))
 print(bench_color('Setup details.', 'value'))
 """
         os.environ.pop("MACHINES_COLOR", None)
@@ -102,17 +103,24 @@ print(bench_color('Setup details.', 'value'))
                 log.progress(progress)
                 log.run([sys.executable, "-B", "-c", program], env=os.environ, cwd=Path(__file__).resolve().parents[2],
                         step="Setup", setup=True)
+                log.progress("Cleaning up temporary builder `example`…")
                 label = terminal.bench_color(f"{arch:<6}", color)
                 started = terminal.bench_color("12:00 UTC", "value")
                 billing = terminal.bench_color("You're now being billed for it.", "warning")
+                login = terminal.bench_color("make aws ARGS='login'", "command") if enabled else "`make aws ARGS='login'`"
+                status = terminal.bench_color("make status", "command") if enabled else "`make status`"
                 self.assertEqual(output.getvalue().splitlines(), [
                     f"  {label}  {progress}",
                     f"  {label}  ── {started} ── The instance is up. {billing} ──",
+                    f"  {label}  Run {login}, then {status}.",
+                    f"  {label}  Cleaning up temporary builder `example`…",
                 ])
                 self.assertEqual(
                     log.path.read_text(),
                     f"  {arch:<6}  Setting up Swift…\n\nSetup\n"
-                    "── 12:00 UTC ── The instance is up. You're now being billed for it. ──\nSetup details.\n",
+                    "── 12:00 UTC ── The instance is up. You're now being billed for it. ──\n"
+                    "Run `make aws ARGS='login'`, then `make status`.\nSetup details.\n"
+                    f"  {arch:<6}  Cleaning up temporary builder `example`…\n",
                 )
 
     def test_log_stays_plain_when_a_color_sequence_spans_reads(self):
