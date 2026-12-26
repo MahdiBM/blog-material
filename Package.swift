@@ -6,8 +6,11 @@ let package = Package(
     name: "blog-material",
     platforms: [.macOS(.v26)],
     dependencies: [
-        .package(url: "https://github.com/swift-dns/swift-vectorization.git", exact: "1.0.0-alpha.12"),
-        .package(url: "https://github.com/MahdiBM/benchmark.git", branch: "mmbm-more-hardware-counters"),
+        .package(
+            url: "https://github.com/swift-dns/swift-vectorization.git",
+            exact: "1.0.0-alpha.14"
+        ),
+        .package(url: "https://github.com/MahdiBM/benchmark.git", branch: "mmbm-branch-misses"),
     ],
     targets: [
         .target(
@@ -46,6 +49,35 @@ let package = Package(
             name: "CSimdutf",
             path: "Code/Posts/AutoVectorization/CSimdutf",
             exclude: ["LICENSE-APACHE", "LICENSE-MIT"]
+        ),
+        .target(
+            name: "IPv6Serializer",
+            path: "Code/Posts/IPv6Serializer/Sources",
+            swiftSettings: swiftSettings
+        ),
+        .testTarget(
+            name: "IPv6SerializerTests",
+            dependencies: ["IPv6Serializer", "CIPv6Serializers"],
+            path: "Code/Posts/IPv6Serializer/Tests",
+            swiftSettings: swiftSettings + [.interoperabilityMode(.Cxx)]
+        ),
+        .executableTarget(
+            name: "IPv6SerializerBenchs",
+            dependencies: [
+                "IPv6Serializer",
+                "CIPv6Serializers",
+                .product(name: "Benchmark", package: "benchmark"),
+            ],
+            path: "Code/Posts/IPv6Serializer/Benchmarks/IPv6Serializer",
+            swiftSettings: swiftSettings + [.interoperabilityMode(.Cxx)],
+            plugins: [
+                .plugin(name: "BenchmarkPlugin", package: "benchmark")
+            ]
+        ),
+        .target(
+            name: "CIPv6Serializers",
+            path: "Code/Posts/IPv6Serializer/CIPv6Serializers",
+            exclude: ["LICENSE-ADA", "LICENSE-LLVM"]
         ),
         .target(
             name: "TestsCore",

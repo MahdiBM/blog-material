@@ -9,7 +9,8 @@ package struct Simdutf {
     ///   - `bytes.count` must be a multiple of 3.
     ///   - `output.count` must be at least `bytes.count / 3 * 4`.
     package func encodeBytesToBase64(
-        bytes: Span<UInt8>, into output: UnsafeMutableBufferPointer<UInt8>
+        bytes: Span<UInt8>,
+        into output: UnsafeMutableBufferPointer<UInt8>
     ) {
         precondition(bytes.count % 3 == 0, "Bytes count needs to be a multiple of 3")
         precondition(output.count >= bytes.count / 3 * 4, "Insufficient output capacity")

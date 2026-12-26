@@ -25,10 +25,10 @@ package struct LookupTable {
 
             let base64Values = bytesToBase64(byte1, byte2, byte3)
 
-            let yellowCharacter = base64ValueToASCIILookupTable(base64Values.yellow)
-            let greenCharacter = base64ValueToASCIILookupTable(base64Values.green)
-            let blueCharacter = base64ValueToASCIILookupTable(base64Values.blue)
-            let purpleCharacter = base64ValueToASCIILookupTable(base64Values.purple)
+            let yellowCharacter = base64ValueToASCII_lookupTable(base64Values.yellow)
+            let greenCharacter = base64ValueToASCII_lookupTable(base64Values.green)
+            let blueCharacter = base64ValueToASCII_lookupTable(base64Values.blue)
+            let purpleCharacter = base64ValueToASCII_lookupTable(base64Values.purple)
 
             unsafe output[outputIndex] = yellowCharacter
             unsafe output[outputIndex + 1] = greenCharacter
@@ -39,7 +39,9 @@ package struct LookupTable {
 
     /// Receives 3 bytes, returns 4 base-64 values, each in range of 0 to 63.
     func bytesToBase64(
-        _ byte1: UInt8, _ byte2: UInt8, _ byte3: UInt8
+        _ byte1: UInt8,
+        _ byte2: UInt8,
+        _ byte3: UInt8
     ) -> (yellow: UInt8, green: UInt8, blue: UInt8, purple: UInt8) {
         let yellow = byte1 >> 2
         // 0x03 == 0b0000_0011, 0x0F == 0b0000_1111
@@ -76,7 +78,7 @@ package struct LookupTable {
     /// | ASCII Codes      | 65 ... 90    | 97 ... 122    | 48 ... 57    | 43  | 47  |
     /// | Formula          | +65 (65 - 0) | +71 (97 - 26) | -4 (48 - 52) |  -  |  -  |
     /// Requires: `value` must be in range of 0 to 63. Higher values are invalid in Base64 encoding.
-    func base64ValueToASCIILookupTable(_ value: UInt8) -> UInt8 {
-        return Self.base64Lut[Int(value)]
+    func base64ValueToASCII_lookupTable(_ value: UInt8) -> UInt8 {
+        Self.base64Lut[Int(value)]
     }
 }

@@ -12,11 +12,12 @@ package struct VectorizedWithLookupTable {
         bytes: Span<UInt8>,
         into output: UnsafeMutableBufferPointer<UInt8>
     ) {
+        precondition(SIMD<UInt8>.canLookup64, "This target does not support SIMD<UInt8>.lookup64")
         precondition(bytes.count % 3 == 0, "Bytes count needs to be a multiple of 3")
         precondition(output.count >= bytes.count / 3 * 4, "Insufficient output capacity")
 
-        let bytesPerIteration = SIMDUInt8.laneCount * 3
-        let outputBytesPerIteration = SIMDUInt8.laneCount * 4
+        let bytesPerIteration = SIMD<UInt8>.laneCount * 3
+        let outputBytesPerIteration = SIMD<UInt8>.laneCount * 4
         let iterations = bytes.count / bytesPerIteration
 
         withAlignedBase64Lut { base64Lut in
@@ -24,30 +25,40 @@ package struct VectorizedWithLookupTable {
                 let index = iteration * bytesPerIteration
                 let outputIndex = iteration * outputBytesPerIteration
 
-                var byte1 = SIMDUInt8.zero()
-                var byte2 = SIMDUInt8.zero()
-                var byte3 = SIMDUInt8.zero()
-                SIMDUInt8.loadInterleaved3(
-                    from: bytes.extracting(droppingFirst: index), &byte1, &byte2, &byte3
+                var byte1 = SIMD<UInt8>.zero()
+                var byte2 = SIMD<UInt8>.zero()
+                var byte3 = SIMD<UInt8>.zero()
+                SIMD<UInt8>.loadInterleaved3(
+                    from: bytes.extracting(droppingFirst: index),
+                    &byte1,
+                    &byte2,
+                    &byte3
                 )
 
-                let base64Values = bytesToBase64Vectorized(byte1, byte2, byte3)
+                let base64Values = bytesToBase64_vectorized(byte1, byte2, byte3)
 
-                let yellowCharacter = base64ValueToASCIIVectorizedLookupTable(
-                    base64Values.yellow, base64Lut: base64Lut
+                let yellowCharacter = base64ValueToASCII_vectorizedLookupTable(
+                    base64Values.yellow,
+                    base64Lut: base64Lut
                 )
-                let greenCharacter = base64ValueToASCIIVectorizedLookupTable(
-                    base64Values.green, base64Lut: base64Lut
+                let greenCharacter = base64ValueToASCII_vectorizedLookupTable(
+                    base64Values.green,
+                    base64Lut: base64Lut
                 )
-                let blueCharacter = base64ValueToASCIIVectorizedLookupTable(
-                    base64Values.blue, base64Lut: base64Lut
+                let blueCharacter = base64ValueToASCII_vectorizedLookupTable(
+                    base64Values.blue,
+                    base64Lut: base64Lut
                 )
-                let purpleCharacter = base64ValueToASCIIVectorizedLookupTable(
-                    base64Values.purple, base64Lut: base64Lut
+                let purpleCharacter = base64ValueToASCII_vectorizedLookupTable(
+                    base64Values.purple,
+                    base64Lut: base64Lut
                 )
 
-                unsafe SIMDUInt8.storeInterleaved4(
-                    yellowCharacter, greenCharacter, blueCharacter, purpleCharacter,
+                unsafe SIMD<UInt8>.storeInterleaved4(
+                    yellowCharacter,
+                    greenCharacter,
+                    blueCharacter,
+                    purpleCharacter,
                     to: output.baseAddress.unsafelyUnwrapped + outputIndex
                 )
             }
@@ -62,32 +73,34 @@ package struct VectorizedWithLookupTable {
     }
 
     /// Receives 3 vectors of bytes, returns 4 vectors of base-64 values, each in range of 0 to 63.
-    func bytesToBase64Vectorized(
-        _ byte1: SIMDUInt8.Vector,
-        _ byte2: SIMDUInt8.Vector,
-        _ byte3: SIMDUInt8.Vector
+    func bytesToBase64_vectorized(
+        _ byte1: SIMD<UInt8>,
+        _ byte2: SIMD<UInt8>,
+        _ byte3: SIMD<UInt8>
     ) -> (
-        yellow: SIMDUInt8.Vector,
-        green: SIMDUInt8.Vector,
-        blue: SIMDUInt8.Vector,
-        purple: SIMDUInt8.Vector
+        yellow: SIMD<UInt8>,
+        green: SIMD<UInt8>,
+        blue: SIMD<UInt8>,
+        purple: SIMD<UInt8>
     ) {
-        let yellow = SIMDUInt8.shiftedRight(byte1, by: 2)
+        let yellow = SIMD<UInt8>.shiftedRight(byte1, by: 2)
         // 0x03 == 0b0000_0011, 0x0F == 0b0000_1111
-        let green = SIMDUInt8.bitwiseOr(
-            SIMDUInt8.shiftedLeft(
-                SIMDUInt8.bitwiseAnd(byte1, SIMDUInt8.repeating(0x03)), by: 4
+        let green = SIMD<UInt8>.bitwiseOr(
+            SIMD<UInt8>.shiftedLeft(
+                SIMD<UInt8>.bitwiseAnd(byte1, SIMD<UInt8>.repeating(0x03)),
+                by: 4
             ),
-            SIMDUInt8.shiftedRight(byte2, by: 4)
+            SIMD<UInt8>.shiftedRight(byte2, by: 4)
         )
-        let blue = SIMDUInt8.bitwiseOr(
-            SIMDUInt8.shiftedLeft(
-                SIMDUInt8.bitwiseAnd(byte2, SIMDUInt8.repeating(0x0F)), by: 2
+        let blue = SIMD<UInt8>.bitwiseOr(
+            SIMD<UInt8>.shiftedLeft(
+                SIMD<UInt8>.bitwiseAnd(byte2, SIMD<UInt8>.repeating(0x0F)),
+                by: 2
             ),
-            SIMDUInt8.shiftedRight(byte3, by: 6)
+            SIMD<UInt8>.shiftedRight(byte3, by: 6)
         )
         // 0x3F == 0b0011_1111
-        let purple = SIMDUInt8.bitwiseAnd(byte3, SIMDUInt8.repeating(0x3F))
+        let purple = SIMD<UInt8>.bitwiseAnd(byte3, SIMD<UInt8>.repeating(0x3F))
 
         return (yellow, green, blue, purple)
     }
@@ -112,7 +125,7 @@ package struct VectorizedWithLookupTable {
         UInt8(ascii: "8"), UInt8(ascii: "9"), UInt8(ascii: "+"), UInt8(ascii: "/"),
     ]
 
-    /// Calls `body` with `base64Lut` copied into a 64-byte aligned buffer, as `SIMDUInt8.lookup64` requires.
+    /// Calls `body` with `base64Lut` copied into a 64-byte aligned buffer, as `SIMD<UInt8>.lookup64` requires.
     func withAlignedBase64Lut<Result>(_ body: (Span<UInt8>) -> Result) -> Result {
         withUnsafeTemporaryAllocation(byteCount: 64, alignment: 64) { buffer in
             let table = Self.base64Lut.span.withUnsafeBytes { lut in
@@ -127,10 +140,10 @@ package struct VectorizedWithLookupTable {
     /// | ASCII Characters | A ... Z      | a ... z       | 0 ... 9      |  +  |  /  |
     /// | ASCII Codes      | 65 ... 90    | 97 ... 122    | 48 ... 57    | 43  | 47  |
     /// Requires: `values` must be in range of 0 to 63. Higher values are invalid in Base64 encoding.
-    func base64ValueToASCIIVectorizedLookupTable(
-        _ values: SIMDUInt8.Vector,
+    func base64ValueToASCII_vectorizedLookupTable(
+        _ values: SIMD<UInt8>,
         base64Lut: Span<UInt8>
-    ) -> SIMDUInt8.Vector {
-        unsafe SIMDUInt8.lookup64(at: values, fromUnchecked: base64Lut)
+    ) -> SIMD<UInt8> {
+        unsafe SIMD<UInt8>.lookup64(at: values, fromUnchecked: base64Lut)
     }
 }
