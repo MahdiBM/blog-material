@@ -83,11 +83,12 @@ print(marker[4:] + notice)
                 ANSIBLE_FORCE_COLOR="0", ANSIBLE_NOCOLOR="0")
     def test_progress_and_billing_keep_terminal_colors_and_plain_logs(self):
         program = """
-from infra.ansible.playbooks.filter_plugins.terminal import bench_color, bench_live_message
+from infra.ansible.playbooks.filter_plugins.terminal import bench_color, bench_live_message, bench_message
 
 started = bench_color('12:00 UTC', 'value')
 billing = bench_color("You're now being billed for it.", 'warning')
 print(bench_live_message(f'── {started} ── The instance is up. {billing} ──'))
+print(bench_live_message(bench_message("Run `make aws ARGS='login'`, then `make status`.")))
 print(bench_color('Setup details.', 'value'))
 """
         os.environ.pop("MACHINES_COLOR", None)
@@ -102,17 +103,24 @@ print(bench_color('Setup details.', 'value'))
                 log.progress(progress)
                 log.run([sys.executable, "-B", "-c", program], env=os.environ, cwd=Path(__file__).resolve().parents[2],
                         step="Setup", setup=True)
+                log.progress("Cleaning up temporary builder `example`…")
                 label = terminal.bench_color(f"{arch:<6}", color)
                 started = terminal.bench_color("12:00 UTC", "value")
                 billing = terminal.bench_color("You're now being billed for it.", "warning")
+                login = terminal.bench_color("make aws ARGS='login'", "command") if enabled else "`make aws ARGS='login'`"
+                status = terminal.bench_color("make status", "command") if enabled else "`make status`"
                 self.assertEqual(output.getvalue().splitlines(), [
                     f"  {label}  {progress}",
                     f"  {label}  ── {started} ── The instance is up. {billing} ──",
+                    f"  {label}  Run {login}, then {status}.",
+                    f"  {label}  Cleaning up temporary builder `example`…",
                 ])
                 self.assertEqual(
                     log.path.read_text(),
                     f"  {arch:<6}  Setting up Swift…\n\nSetup\n"
-                    "── 12:00 UTC ── The instance is up. You're now being billed for it. ──\nSetup details.\n",
+                    "── 12:00 UTC ── The instance is up. You're now being billed for it. ──\n"
+                    "Run `make aws ARGS='login'`, then `make status`.\nSetup details.\n"
+                    f"  {arch:<6}  Cleaning up temporary builder `example`…\n",
                 )
 
     def test_log_stays_plain_when_a_color_sequence_spans_reads(self):
@@ -140,6 +148,36 @@ print(bench_color('Setup details.', 'value'))
         self.assertNotIn(secret, output + log.path.read_text())
         self.assertNotIn("setup details", output)
         self.assertIn("setup details", log.path.read_text())
+
+    def test_profile_tasks_recap_does_not_hide_the_setup_error(self):
+        task = "prepare_machine : provision | Disable background services and timers that affect benchmarks"
+        timeout = "Task failed: Timeout (12s) waiting for privilege escalation prompt:"
+        timestamp = "Thursday 24 December 2026  15:56:25 +0330 (0:00:00.008)       0:03:31.749 *****"
+        recap = "TASKS RECAP ********************************************************************"
+        timing = "launch-machine | Apply the session stack ------------------------------- 33.35s"
+        transcript = (
+            f"  ✗ {task}\n    {timeout}\n" * 2
+            + f"  ✗ {task}\n    All items completed\n    `make status` shows whether the instance still runs.\n"
+            + f"{timestamp}\n" * 8
+            + f"\n{recap}\n{timestamp}\n{'=' * 79}\n{task} - 107.33s\n"
+            + f"{timing}\n" * 21
+        )
+        failure = [sys.executable, "-c", "import sys; sys.stdout.write(sys.argv[1]); sys.exit(4)", transcript]
+        with BuilderLog("arm64", self.cancel) as log:
+            with self.assertRaises(subprocess.CalledProcessError) as caught:
+                log.run(failure, env=os.environ, step="Setup", setup=True)
+            self.assertTrue(log.safe_to_clean)
+        self.assertEqual(caught.exception.cmd, failure)
+        self.assertEqual(caught.exception.returncode, 4)
+        output = self.terminal.getvalue()
+        self.assertIn("Setup failed (exit 4).", output)
+        self.assertIn(f"✗ {task}", output)
+        self.assertIn(timeout, output)
+        self.assertIn(f"Full log at {shlex.quote(str(log.path))}", output)
+        self.assertNotIn(timestamp, output)
+        self.assertNotIn(recap, output)
+        self.assertNotIn(timing, output)
+        self.assertEqual(log.path.read_text(), f"\nSetup\n{transcript}")
 
     def test_broken_stdout_keeps_draining_setup_and_cleanup_to_the_log(self):
         class BrokenTerminal(io.StringIO):

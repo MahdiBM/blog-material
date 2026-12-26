@@ -21,6 +21,7 @@
     dest: ~/.bash_history
     content: |
       lscpu
+      perf-mode get
       systemctl list-timers bench-deadline.timer
       swift --version
       swift package benchmark list

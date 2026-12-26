@@ -141,7 +141,7 @@ make aws ARGS='login'
 make list-machines ARGS='--min-gen 8 --pmu'
 # pick a --name for each instance
 # --type is required for a new instance
-# --hours requested instance lifetime. Defaults to 1, at most 30
+# --hours requested instance lifetime. Defaults to 0.5, at most 30
 # --market is spot (default, much cheaper) or on-demand (pricier, no Spot Instance interruptions)
 # for first try you can use `c9gd.medium` (Possibly ~$0.005/h)
 # Or try `c9g.12xlarge` (full socket) (Possibly ~$0.5/h)
@@ -212,9 +212,10 @@ On the instance:
 - A `swift` toolchain is installed on the instance. Includes `clang`.
 - Some helpers are installed:
   - `run-with-priority <command>` runs a command on non-0 CPUs at SCHED_FIFO priority 80 and niceness -20.
-  - `set-perf-mode performance|powersave` sets power-management QoS, the cpufreq governor and boost if the instance supports them.
-    - `performance` mode is the default on the instance. Turn it off manually, if you desire so.
-    - `performance` _tries_ to turn **off** CPU Boost (aka Turbo/Precision Boost) for benchmark stability.
+  - `perf-mode set stable|burstable` sets power-management QoS, the cpufreq governor and boost if the instance supports them.
+    - `stable` is the default on the instance. It turns **off** CPU Boost (aka Turbo/Precision Boost) for benchmark stability.
+    - `burstable` tries to turn CPU Boost back on. It has have no effect on some CPUs.
+    - When effective, `burstable` will allow the CPU clock frequency to burst up for a limited period of time.
   - `reserve-benchmark-cpus` runs at boot and dedicates CPU 0 to the system if possible.
     - User processes will use the other CPUs.
 - `nosmt` `mitigations=off` `transparent_hugepage=never` kernel boot parameters are set.
@@ -260,7 +261,7 @@ This removes the alerts, email subscription, budget, shared schedule group, sche
   - `make up` requires that the SNS topic has a confirmed subscription for `bootstrap.alerts_email` in `config.local.json` (i.e. you've confirmed the email AWS sends to you).
 - Each named session has its own instance and schedule group. All sessions share one alerts topic and monthly budget.
 - `make up` prints the instance type and approximate session costs before launching the instance.
-- Instances start with a lifetime of 20 minutes to 30 hours, 1 hour by default.
+- Instances start with a lifetime of 20 minutes to 30 hours, 30 minutes by default.
   - `make extend` can add more time, capped at 30 hours remaining.
 - The instance will try to power off and terminate itself at the deadline to stop the bills.
 - EventBridge Scheduler will also try to terminate the instance at the deadline.
@@ -411,6 +412,11 @@ Here are a few of them.
   - Some non-metal sizes also have all hardware counters ([AWS Graviton performance runbook](https://aws.github.io/graviton/perfrunbook/debug_hw_perf.html)) but it typically doesn't help the pricing anyway.
   - Some other small instances like `c9gd.medium` which can cost only $0.005 / hour as a Spot Instance also support most PMUs.
 - `nosmt` which is set on all instances disables Simultaneous Multithreading (aka Hyper-threading) so will halve the CPU count number for most Intel and some AMD instances which have 2 threads per core.
+- [EC2 Mac instances](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-mac-instances.html) aren't supported.
+  - You can't rent a Mac instance for less than 24 hours.
+  - They'll require additional AMI costs which most users will never use anyways.
+  - Furthermore, parts of the project will need to adjust themselves to macOS, such as scripts.
+  - So for now I've concluded Mac instances are not worth supporting.
 
 ## Known Limits
 

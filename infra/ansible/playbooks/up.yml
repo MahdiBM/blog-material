@@ -24,7 +24,7 @@
       Create a new session with `make up ARGS='--name <name> --type <instance-type>'`.
       To resume an existing session, omit --type: `make up ARGS='--name <name>'`.
       --type has the form family.size
-      --hours must be between {{ bench_min_hours | bench_minutes }} minutes and {{ bench_max_hours }} hours (default {{ bench_default_hours }} hour)
+      --hours must be between {{ bench_min_hours | bench_minutes }} minutes and {{ bench_max_hours }} hours (default {{ bench_default_hours }} hours)
       --market is {{ bench_markets | join(' or ') }}, {{ bench_default_market }} by default. This setup caps the Spot price at the On-Demand price.
       --zone is an availability zone such as eu-central-1a
       --ssh-ip is self-ip (default) or comma-separated IPv4/IPv6 CIDRs including at least one IPv4 range
@@ -57,6 +57,13 @@
           - up_self_ip or up_ssh_ip.split(',') | select('match', up_ipv4_cidr) | length > 0
         fail_msg: "{{ up_usage }}"
         quiet: true
+
+    - name: Reject EC2 Mac instances
+      ansible.builtin.fail:
+        msg: >-
+          EC2 Mac instances are unsupported. They require a Dedicated Host for at least 24 hours,
+          which makes them a poor fit for short benchmarks.
+      when: up_instance_type.startswith('mac')
 
     - name: Read the existing session
       ansible.builtin.import_tasks: ../tasks/read-session.yml

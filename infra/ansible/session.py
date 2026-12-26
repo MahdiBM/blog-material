@@ -23,7 +23,7 @@ if __package__:
     from .options import parse_options, resume_arguments, stderr_text, valid_session_name
     from .playbooks.filter_plugins.machines import architecture_color
     from .playbooks.filter_plugins.session_ownership import builder_workspace_arch
-    from .playbooks.filter_plugins.terminal import bench_color, bench_palette
+    from .playbooks.filter_plugins.terminal import bench_color, bench_message, bench_palette
 else:
     import maintenance
     from ami import ARCHITECTURES, PROJECT, UNCAPTURED_PHASES, ImageError, Images, builder_name, resource_id
@@ -32,7 +32,7 @@ else:
     from options import parse_options, resume_arguments, stderr_text, valid_session_name
     from playbooks.filter_plugins.machines import architecture_color
     from playbooks.filter_plugins.session_ownership import builder_workspace_arch
-    from playbooks.filter_plugins.terminal import bench_color, bench_palette
+    from playbooks.filter_plugins.terminal import bench_color, bench_message, bench_palette
 
 
 INFRA = Path(__file__).resolve().parent.parent
@@ -905,7 +905,7 @@ def down_all(names, arguments, builders=()):
     prepare("ansible-dependencies", "session-init")
     playbook("check-bootstrap", [], bootstrap_action="check-sessions", bench_known_session_names=[*names, *builders])
     if builders:
-        print(f"Skipping AMI builders ({', '.join(builders)}). Check `make status` before removing a builder by name.")
+        print(bench_message(f"Skipping AMI builders ({', '.join(builders)}). Check `make status` before removing a builder by name."))
     for name in builders:
         playbook("down", [], name, bench_preflight_only=True)
     if not names:

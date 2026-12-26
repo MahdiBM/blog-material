@@ -170,8 +170,8 @@
       vars:
         ansible_callback_diy_runner_on_unreachable_msg: >-
           {{ 'Could not reach the instance.' | bench_color('error') }} If the local IP changed,
-          run {{ ('`' ~ ('up' | bench_command(ssh_ip='self-ip')) ~ '`') | bench_color('command') }},
-          then retry {{ ('`' ~ ('extend' | bench_command) ~ '`') | bench_color('command') }}.
+          run {{ ('`' ~ ('up' | bench_command(ssh_ip='self-ip')) ~ '`') | bench_message }},
+          then retry {{ ('`' ~ ('extend' | bench_command) ~ '`') | bench_message }}.
 
     - name: Write the extended Terraform variables
       ansible.builtin.copy:

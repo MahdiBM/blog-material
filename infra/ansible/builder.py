@@ -12,13 +12,14 @@ from pathlib import Path
 
 if __package__:
     from .playbooks.filter_plugins.machines import architecture_color
-    from .playbooks.filter_plugins.terminal import bench_color, bench_palette
+    from .playbooks.filter_plugins.terminal import INLINE_CODE, bench_color, bench_message, bench_palette
 else:
     from playbooks.filter_plugins.machines import architecture_color
-    from playbooks.filter_plugins.terminal import bench_color, bench_palette
+    from playbooks.filter_plugins.terminal import INLINE_CODE, bench_color, bench_message, bench_palette
 
 
 PROGRESS_MARKER = b"@@builder-progress@@"
+PROGRESS_COMMAND = re.compile(r"`(make [^`\n]+)`")
 TERMINAL_LOCK = threading.Lock()
 POLL_INTERVAL = 0.05
 DRAIN_GRACE = 0.5
@@ -94,7 +95,8 @@ class BuilderLog:
         if record:
             self._write("".join(f"  {label}  {line}\n" for line in lines).encode(errors="replace"))
         colored = bench_color(label, architecture_color(self.arch))
-        text = "\n".join(f"  {colored}  {line}" for line in lines)
+        inline_code = PROGRESS_COMMAND if record else INLINE_CODE
+        text = "\n".join(f"  {colored}  {bench_message(line, inline_code=inline_code)}" for line in lines)
         with TERMINAL_LOCK:
             if self._terminal_failed:
                 return
@@ -176,8 +178,11 @@ class BuilderLog:
             try:
                 end = self._file.tell()
                 start = max(start, end - 8192)
-                tail = os.pread(self._file.fileno(), end - start, start).decode(errors="replace").strip()
-                diagnostics = "\n".join(tail.splitlines()[-20:])
+                tail = os.pread(self._file.fileno(), end - start, start).decode(errors="replace")
+                failures = re.findall(r"^  (✗ .*(?:\n+    .*)*)", tail, re.MULTILINE)
+                if failures:
+                    tail = "\n".join(failures)
+                diagnostics = "\n".join(tail.strip().splitlines()[-20:])
             except (OSError, ValueError):
                 pass
         stopped = "" if self.safe_to_clean else "\nCould not verify that the command group stopped."

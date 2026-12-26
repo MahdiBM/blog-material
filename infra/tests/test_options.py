@@ -73,6 +73,18 @@ class SessionOptionsTests(unittest.TestCase):
             with self.subTest(flag=flag):
                 self.assertIn(f"unrecognized arguments: {flag}", self.assert_rejected("up", ["-n", "bench", flag]))
 
+    def test_up_rejects_ec2_mac_types(self):
+        for instance_type in ("mac1.metal", "mac2-m2pro.metal", "mac-m4.metal"):
+            with self.subTest(instance_type=instance_type):
+                error = self.assert_rejected("up", ["-n", "bench", "--type", instance_type])
+                self.assertIn("EC2 Mac instances are unsupported", error)
+                self.assertIn("Dedicated Host for at least 24 hours", error)
+
+    def test_up_accepts_non_mac_metal_type(self):
+        self.assertEqual(options.parse_options("up", ["-n", "bench", "--type", "m5.metal"]), (
+            {"session_name": "bench", "type": "m5.metal"}, [],
+        ))
+
     def test_ssh_ranges_use_canonical_network_addresses(self):
         self.assertEqual(options.ssh_ranges("192.0.2.17/24,2001:0DB8:1:0::A/64"), "192.0.2.0/24,2001:db8:1::/64")
         self.assertEqual(options.ssh_ranges("192.0.2.17/32,2001:db8::a/128"), "192.0.2.17/32,2001:db8::a/128")
@@ -146,10 +158,13 @@ class SessionOptionsTests(unittest.TestCase):
                 self.assertNotIn("\033", plain)
                 colored = self.assert_rejected("up", arguments, isatty=True)
                 self.assertIn("\033[1;36musage: make up", colored)
+                self.assertIn("before \033[1;36m--\033[0m and Ansible options", colored)
+                self.assertIn("e.g. \033[1;36m-- -v\033[0m.", colored)
                 self.assertIn(f"make up: \033[1;31merror: {reason}", colored)
                 if not arguments:
-                    self.assertIn("\033[1;36m`make status`\033[1;31m", colored)
-                self.assertEqual(re.sub(r"\033\[[0-9;]+m", "", colored), plain)
+                    self.assertIn("`make status` to list sessions.", plain)
+                    self.assertIn("\033[1;36mmake status\033[1;31m to list sessions.", colored)
+                self.assertEqual(re.sub(r"\033\[[0-9;]+m", "", colored), plain.replace("`", ""))
                 for setting in ({"NO_COLOR": "1"}, {"TERM": "dumb"}, {"PYTHON_COLORS": "0"}):
                     with patch.dict("os.environ", setting):
                         self.assertEqual(self.assert_rejected("up", arguments, isatty=True), plain)

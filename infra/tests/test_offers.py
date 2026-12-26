@@ -184,7 +184,8 @@ class TerminalColorTests(unittest.TestCase):
                 command = f"\033[1;{palette['command']}m"
                 with patch.object(terminal, "PALETTE", palette):
                     title = terminal.bench_heading("INSTANCE TYPES")
-                    message = terminal.bench_message("Run `make up` with `--name`.")
+                    message = terminal.bench_message("Run `make aws ARGS='login'`, then `make status`.")
+                    self.assertEqual(terminal.bench_message("Unmatched `"), "Unmatched `")
                 options.update(root_volume_size_gib=20, bare_metal=True, palette=palette, table_heading=title)
                 options["additional_prices"] = {"disk_hourly_usd": "0.00215", "ipv4_hourly_usd": "0.005"}
                 listing = machines.benchmark_machines(specs, {"c8g.metal": ["az-a"]}, "[]", "", "eu-central-1", options)
@@ -197,15 +198,15 @@ class TerminalColorTests(unittest.TestCase):
                 self.assertNotIn("surplus CPU", listing)
                 self.assertIn(heading + "TYPE", listing)
                 self.assertIn(heading + "SESSION NAME", overview)
-                self.assertIn(command + "./infra/list-machines.sh --help", listing)
-                self.assertIn(command + "`make up`\033[0m", message)
-                self.assertIn(command + "`--name`\033[0m", message)
+                self.assertIn(command + "./infra/scripts/list-machines.sh --help", listing)
+                self.assertEqual(message, f"Run {command}make aws ARGS='login'\033[0m, then {command}make status\033[0m.")
 
     @patch.dict("os.environ", {"TERM": "xterm-256color", "NO_COLOR": "1"})
     def test_no_color_keeps_headings_and_commands_plain(self):
         with patch.object(terminal, "PALETTE", terminal.bench_palette(True, "dark")):
             self.assertEqual(terminal.bench_heading("INSTANCE TYPES"), "── INSTANCE TYPES ".ljust(60, "─"))
-            self.assertEqual(terminal.bench_message("Run `make up`."), "Run `make up`.")
+            message = "Run `make aws ARGS='login'`, then `make status`."
+            self.assertEqual(terminal.bench_message(message), message)
 
 
 class SpotOfferTests(unittest.TestCase):
@@ -246,12 +247,12 @@ class SpotOfferTests(unittest.TestCase):
         })
 
     def test_list_keeps_regionally_offered_types_and_recommends_a_usable_offer(self):
-        names = ("c8g.metal", "m8g.metal")
+        names = ("c8g.metal", "m8g.metal", "mac2.metal")
         specs = json.dumps([
-            {"type": name, "architectures": ["arm64"], "metal": True, "spot": True, "vcpus": 64, "memory": 65536}
+            {"type": name, "architectures": ["arm64"], "metal": True, "spot": name != "mac2.metal", "vcpus": 64, "memory": 65536}
             for name in names
         ])
-        zones = machines.bench_machine_zones('["c8g.metal/az-a", "m8g.metal/az-b"]', '["az-b"]')
+        zones = machines.bench_machine_zones('["c8g.metal/az-a", "m8g.metal/az-b", "mac2.metal/az-b"]', '["az-b"]')
         prices = json.dumps([
             {"type": "c8g.metal", "zone": "az-a", "price": "0.01"},
             {"type": "m8g.metal", "zone": "az-b", "price": "0.25"},
@@ -269,6 +270,7 @@ class SpotOfferTests(unittest.TestCase):
 
         self.assertIn("You can broaden the filters", without_spot)
         self.assertNotIn("make up", without_spot)
+        self.assertNotIn("mac2.metal", table)
         self.assertIn("make list-machines ARGS=--help", no_match)
         self.assertNotIn("── INSTANCE TYPES", no_match)
         self.assertLess(table.index("make up"), table.index("── INSTANCE TYPES"))
@@ -276,7 +278,7 @@ class SpotOfferTests(unittest.TestCase):
 
         self.assertIn(
             "To launch the cheapest Spot Instance with full CPU counters ($0.2500/h), run\n"
-            "  make up ARGS='--name instance-m8g --type m8g.metal --hours 1 --market spot'",
+            "  make up ARGS='--name instance-m8g --type m8g.metal --market spot'",
             table,
         )
         self.assertRegex(table, r"c8g\.metal\s+arm64\s+-\s+-\s+full")

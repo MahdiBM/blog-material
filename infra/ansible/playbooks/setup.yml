@@ -151,17 +151,17 @@
       become: true
       tags: always
 
-    - name: Apply performance mode as the benchmark login user
-      ansible.builtin.command: /usr/bin/set-perf-mode performance
+    - name: Apply stable mode as the benchmark login user
+      ansible.builtin.command: /usr/bin/perf-mode set stable
       become: false
       when: not bench_builder
       register: setup_perf_mode
       changed_when: setup_perf_mode.stderr_lines | select('match', '^[*][*] applied:') | list | length > 0
       tags:
         - benchmark_tools
-        - set_perf_mode
+        - perf_mode
 
-    - name: Show the performance mode results
+    - name: Show the stable mode results
       ansible.builtin.debug:
         msg: "{{ setup_perf_mode.stderr_lines }}"
       when:
@@ -169,7 +169,7 @@
         - setup_perf_mode.stderr_lines | default([]) | length > 0
       tags:
         - benchmark_tools
-        - set_perf_mode
+        - perf_mode
 
     - name: Start CPU reservation on the benchmark instance
       ansible.builtin.systemd_service:

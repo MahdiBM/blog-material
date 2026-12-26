@@ -919,6 +919,15 @@ class PreflightTests(unittest.TestCase):
                 if required:
                     self.assertLess(output.index("Rebooting for package updates"), output.index("Would reboot now"))
 
+    def test_up_rejects_mac_instances_before_aws(self):
+        self.responses["get-caller-identity"] = {"first": {}, "then": {}}
+        output = self.run_playbook(
+            "playbooks/up.yml", succeeds=False, session="ci", bench_options={"type": "mac-m4pro.metal", "market": "on-demand"},
+        )
+        self.assertIn("EC2 Mac instances are unsupported", output)
+        self.assertIn("Dedicated Host for at least 24 hours", output)
+        self.assertFalse((self.root / "get-caller-identity.called").exists(), output)
+
     def test_resume_requires_a_recorded_benchmark_ami_before_aws(self):
         self.responses["get-caller-identity"] = {"first": {}, "then": {}}
         for outputs in ({}, {"image": {"mode": "stock"}}):
@@ -1209,7 +1218,6 @@ esac
         return output, calls.read_text().splitlines()
 
     def test_failed_launch_reports_capacity_before_cleanup_and_suggests_retry_after_verification(self):
-        retry = "make up ARGS='-n ci -t c9gd.medium -H 2 -m spot --zone=us-east-2c -- -vv'"
         for leftovers in ([], [["vol-left", "available", []]]):
             with self.subTest(leftovers=leftovers):
                 output, calls = self.run_launch(leftovers=leftovers)
@@ -1232,20 +1240,23 @@ esac
                     self.assertIn("Could not verify cleanup", output)
                     self.assertNotIn("make up ARGS=", output)
                 else:
-                    self.assertIn("Try us-east-2c at $0.0500/h", output)
                     verified = output.index("Verified that no session resources remain")
+                    retry = output.index("Retry the same command you were running.")
+                    zone = output.index("Try us-east-2c at $0.0500/h")
+                    instance_type = output.index("make list-machines")
                     self.assertLess(cleanup, verified)
-                    self.assertLess(verified, output.index(retry))
-                    for market in ("spot", "on-demand"):
-                        self.assertIn(f"make up ARGS='-n ci -t c9gd.medium -H 2 -m {market} --zone=us-east-2a -- -vv'", output)
-                    self.assertIn("--market on-demand", output)
+                    self.assertLess(verified, retry)
+                    self.assertLess(retry, zone)
+                    self.assertLess(zone, instance_type)
+                    self.assertLess(instance_type, output.index("--market on-demand"))
+                    self.assertIn("make up ARGS='-n ci -t c9gd.medium -H 2 -m spot --zone=us-east-2c -- -vv'", output)
+                    self.assertIn("make up ARGS='-n ci -t c9gd.medium -H 2 -m on-demand --zone=us-east-2a -- -vv'", output)
                     self.assertRegex(output, r"On-Demand[^\n]*\$0\.2500/h")
-                    self.assertIn("make list-machines", output)
 
     def test_failed_on_demand_launch_suggests_retry_and_other_types(self):
         output, _ = self.run_launch(market="on-demand", up_capacity_deadline=0, up_other_offers=[])
-        self.assertIn("make up ARGS='-n ci -t c9gd.medium -H 2 -m on-demand --zone=us-east-2a -- -vv'", output)
-        self.assertIn("make list-machines", output)
+        self.assertLess(output.index("Retry the same command you were running."), output.index("make list-machines"))
+        self.assertNotIn("make up ARGS=", output)
         self.assertNotIn("--market on-demand", output)
         self.assertNotIn("Try us-east-2c", output)
 

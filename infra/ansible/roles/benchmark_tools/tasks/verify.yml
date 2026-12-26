@@ -6,7 +6,7 @@
     - /usr/bin/cpupower
     - /usr/bin/reserve-benchmark-cpus
     - /usr/bin/run-with-priority
-    - /usr/bin/set-perf-mode
+    - /usr/bin/perf-mode
   changed_when: false
 
 - name: verify | Verify benchmark services are enabled
@@ -14,7 +14,7 @@
     argv: [systemctl, is-enabled, "{{ item }}"]
   loop:
     - reserve-benchmark-cpus.service
-    - set-perf-mode.service
+    - perf-mode.service
   register: benchmark_tools_service
   changed_when: false
   failed_when: benchmark_tools_service.rc != 0 or benchmark_tools_service.stdout != 'enabled'

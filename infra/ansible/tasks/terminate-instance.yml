@@ -2,7 +2,7 @@
 - name: terminate-instance | Keep the AWS deadline in place until EC2 confirms termination
   when: bench_live_resources.instances | length > 0
   vars:
-    terminate_retries: 39
+    terminate_retries: 49
     terminate_delay: 15
     terminate_arguments: >-
       {{ ['--instance-ids'] + bench_live_resources.instances + ['--region', bench_region, '--profile', bench_aws_profile] }}

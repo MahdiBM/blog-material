@@ -12,13 +12,19 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/lib/terminal.sh"
 
 readonly aws_profile="${1?missing AWS profile}"
 
+if supports_color 1; then
+  readonly cyan=$'\033[1;36m' reset=$'\033[0m'
+else
+  readonly cyan='' reset=''
+fi
+
 set -- \
   'make install' 'install the pinned tools and create infra/config.local.json if missing' \
   'make aws ARGS="..."' "run the AWS CLI through mise with the $aws_profile profile" \
   "make aws ARGS='login'" "sign in to AWS with the $aws_profile profile" \
   'make prepare-for-bootstrap' 'print AWS commands for Standard quotas, access to Spot Instances and cost tags' \
   'make check-quota' 'show Standard vCPU quotas, request history and access to Spot Instances' \
-  'make list-machines' "compare EC2 instance types and prices (see \`make list-machines ARGS=--help\`)" \
+  'make list-machines' "compare EC2 instance types and prices (see ${cyan:-\`}make list-machines ARGS=--help${reset:-\`})" \
   'make bootstrap' 'set up alerts, the budget and prepared AMIs (see infra/README.md)' \
   '    -s, --ssh-ip <ranges>' 'allow SSH to AMI builders from self-ip or comma-separated CIDRs' \
   'make unbootstrap' 'remove AMIs, snapshots and shared resources after session cleanup' \
@@ -26,7 +32,7 @@ set -- \
   "make up ARGS='-n <name>'" 'resume setup of an existing session' \
   '    -n, --name <name>' 'choose a session name, also used as the instance hostname' \
   '    -t, --type <type>' 'launch a new instance, omit to resume' \
-  '    -H, --hours <hours>' "set the session length ($min_duration to $max_hours hours, default 1 hour)" \
+  '    -H, --hours <hours>' "set the session length ($min_duration to $max_hours hours, default $default_hours hours)" \
   '    -m, --market <name>' 'choose spot (default) or on-demand' \
   '    -z, --zone <zone>' 'choose an availability zone' \
   '    -s, --ssh-ip <ranges>' 'allow SSH from self-ip or comma-separated CIDRs' \
@@ -42,8 +48,4 @@ set -- \
   'make check' 'lint and test Terraform and Ansible' \
   'make <target> ARGS="..."' 'put Ansible or Terraform options after -- (ssh uses -- before a remote command)'
 
-if supports_color 1; then
-  printf '\033[1;36m%-44s\033[0m%s\n' "$@"
-else
-  printf '%-44s%s\n' "$@"
-fi
+printf "${cyan}%-44s${reset}%s\n" "$@"

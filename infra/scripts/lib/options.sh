@@ -10,6 +10,7 @@ IFS=$'\n\t'
 readonly min_hours=0.33
 readonly min_duration='20 minutes'
 readonly max_hours=30
+readonly default_hours=0.5
 
 option_usage() {
   local -r target="${1:?missing Make target}"
@@ -67,7 +68,7 @@ option_help() {
     up)
       printf '  %-31s %s\n' \
         '-t, --type TYPE' 'EC2 type for a new session' \
-        '-H, --hours HOURS' "initial session length ($min_duration to $max_hours hours, default 1 hour)" \
+        '-H, --hours HOURS' "initial session length ($min_duration to $max_hours hours, default $default_hours hours)" \
         '-m, --market {spot,on-demand}' 'Spot Instance (default) or On-Demand Instance' \
         '-z, --zone ZONE' 'availability zone, e.g. us-east-2b'
       ;;
@@ -188,6 +189,8 @@ parse_options() {
       type)
         if [[ ! $value =~ ^[a-z0-9-]+\.[a-z0-9-]+$ ]]; then
           option_error 'argument -t/--type: expected an EC2 instance type like c9gd.medium'
+        elif [[ $value == mac* ]]; then
+          option_error 'argument -t/--type: EC2 Mac instances are unsupported. They require a Dedicated Host for at least 24 hours, which makes them a poor fit for short benchmarks.'
         fi
         ;;
       hours|additional_hours)
