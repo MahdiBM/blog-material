@@ -12,7 +12,8 @@ struct CrossCheckTests {
             let data = makeAlmost1MegaBytesOfRandomData()
             let requiredCapacity = data.span.count / 3 * 4
             let implEncoded = unsafe [UInt8](unsafeUninitializedCapacity: requiredCapacity) {
-                buffer, initializedCount in
+                buffer,
+                initializedCount in
                 unsafe impl.encodeBytesToBase64(bytes: data.span, into: buffer)
                 initializedCount = requiredCapacity
             }
@@ -27,7 +28,8 @@ struct CrossCheckTests {
             let data = makeAlmost1MegaBytesOfRandomData()
             let requiredCapacity = data.span.count / 3 * 4
             let implEncoded = unsafe [UInt8](unsafeUninitializedCapacity: requiredCapacity) {
-                buffer, initializedCount in
+                buffer,
+                initializedCount in
                 unsafe impl.encodeBytesToBase64(bytes: data.span, into: buffer)
                 initializedCount = requiredCapacity
             }
@@ -42,7 +44,8 @@ struct CrossCheckTests {
             let data = makeAlmost1MegaBytesOfRandomData()
             let requiredCapacity = data.span.count / 3 * 4
             let implEncoded = unsafe [UInt8](unsafeUninitializedCapacity: requiredCapacity) {
-                buffer, initializedCount in
+                buffer,
+                initializedCount in
                 unsafe impl.encodeBytesToBase64(bytes: data.span, into: buffer)
                 initializedCount = requiredCapacity
             }
@@ -57,7 +60,8 @@ struct CrossCheckTests {
             let data = makeAlmost1MegaBytesOfRandomData()
             let requiredCapacity = data.span.count / 3 * 4
             let implEncoded = unsafe [UInt8](unsafeUninitializedCapacity: requiredCapacity) {
-                buffer, initializedCount in
+                buffer,
+                initializedCount in
                 unsafe impl.encodeBytesToBase64(bytes: data.span, into: buffer)
                 initializedCount = requiredCapacity
             }
@@ -72,7 +76,8 @@ struct CrossCheckTests {
             let data = makeAlmost1MegaBytesOfRandomData()
             let requiredCapacity = data.span.count / 3 * 4
             let implEncoded = unsafe [UInt8](unsafeUninitializedCapacity: requiredCapacity) {
-                buffer, initializedCount in
+                buffer,
+                initializedCount in
                 unsafe impl.encodeBytesToBase64(bytes: data.span, into: buffer)
                 initializedCount = requiredCapacity
             }

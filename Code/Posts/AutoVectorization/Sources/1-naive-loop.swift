@@ -39,7 +39,9 @@ package struct NaiveLoop {
 
     /// Receives 3 bytes, returns 4 base-64 values, each in range of 0 to 63.
     func bytesToBase64(
-        _ byte1: UInt8, _ byte2: UInt8, _ byte3: UInt8
+        _ byte1: UInt8,
+        _ byte2: UInt8,
+        _ byte3: UInt8
     ) -> (yellow: UInt8, green: UInt8, blue: UInt8, purple: UInt8) {
         let yellow = byte1 >> 2
         // 0x03 == 0b0000_0011, 0x0F == 0b0000_1111

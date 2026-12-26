@@ -1,13 +1,13 @@
 {
-  "originHash" : "c009262225061ddf0f0028649627c9e26a93c9cb44b654776bd8a9f0dafefac8",
+  "originHash" : "323013e5c70dd58697e3ec8ccc186b4ef54f2c528d7b5982871156a19825551e",
   "pins" : [
     {
       "identity" : "benchmark",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/MahdiBM/benchmark.git",
       "state" : {
-        "branch" : "mmbm-more-hardware-counters",
-        "revision" : "57d33d6cfcb32a4e576454b4f9071996f56ddadf"
+        "branch" : "mmbm-branch-misses",
+        "revision" : "f19bcde8c607842118866958ffbfa2f7adb4711d"
       }
     },
     {
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ordo-one/malloc-interposer.git",
       "state" : {
-        "revision" : "977dc0639b742ecd05ac03fecc53664095821a5d",
-        "version" : "1.6.1"
+        "revision" : "e68877b6863d5f43a8e231b8d4c7a2ea43ef466d",
+        "version" : "1.6.2"
       }
     },
     {
@@ -60,8 +60,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-system.git",
       "state" : {
-        "revision" : "869129b7bf4ecc57b97d0193ad29690ca2134750",
-        "version" : "1.8.1"
+        "revision" : "97add3185a407c9c2a8b5a09578c49bda2706dba",
+        "version" : "1.9.1"
       }
     },
     {
@@ -69,8 +69,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swift-dns/swift-vectorization.git",
       "state" : {
-        "revision" : "9c0561a02e076cf8d77bbd8bd20b6c2a6d981623",
-        "version" : "1.0.0-alpha.12"
+        "revision" : "7f8f263b501c5020bda69f513c2d22c9a4c52e51",
+        "version" : "1.0.0-alpha.14"
       }
     },
     {

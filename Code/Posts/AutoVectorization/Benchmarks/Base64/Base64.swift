@@ -5,9 +5,9 @@ import Benchmark
 import func TestsCore.makeAlmost1MegaBytesOfRandomData
 
 let benchmarks: @Sendable () -> Void = {
-    unsafe Benchmark.defaultConfiguration.maxDuration = .seconds(5)
-    unsafe Benchmark.defaultConfiguration.warmupIterations = 1000
-    unsafe Benchmark.defaultConfiguration.units = [
+    Benchmark.defaultConfiguration.maxDuration = .seconds(5)
+    Benchmark.defaultConfiguration.warmupIterations = 1000
+    Benchmark.defaultConfiguration.units = [
         .instructions: .kilo,
         .cycles: .kilo,
         .throughput: .count,
