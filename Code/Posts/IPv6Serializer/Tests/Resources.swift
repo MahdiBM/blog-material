@@ -6,7 +6,7 @@ import Foundation
 #endif
 
 enum Resources: String {
-    case ipv6AddressTestCases = "IPv6AddressTestCases.csv"
+    case ipv6SerializationTestCases = "IPv6SerializationTestCases.csv"
 
     func text() -> String {
         String(decoding: self.data(), as: UTF8.self)

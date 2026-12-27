@@ -10,7 +10,7 @@ struct IPv6AddressTestCase: Sendable {
 
 extension IPv6AddressTestCase {
     static let all: [Self] = {
-        var rows = Resources.ipv6AddressTestCases.text().split(
+        var rows = Resources.ipv6SerializationTestCases.text().split(
             omittingEmptySubsequences: false,
             whereSeparator: \.isNewline
         )
