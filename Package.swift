@@ -10,7 +10,7 @@ let package = Package(
             url: "https://github.com/swift-dns/swift-vectorization.git",
             exact: "1.0.0-alpha.14"
         ),
-        .package(url: "https://github.com/MahdiBM/benchmark.git", branch: "mmbm-branch-misses"),
+        .package(url: "https://github.com/ordo-one/benchmark.git", exact: "1.47.1"),
     ],
     targets: [
         .target(

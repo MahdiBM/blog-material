@@ -149,7 +149,7 @@ let benchmarks: @Sendable () -> Void = {
 
     Benchmark(
         "Try1_Multiple_IPs_PMU_1M",
-        configuration: .init(metrics: [.instructions, .cycles, .branchMissRate])
+        configuration: .init(metrics: [.instructions, .cycles])
     ) { benchmark in
         withUnsafeTemporaryAllocation(byteCount: 48, alignment: 16) { buffer in
             let ipv6MultipleIPs = ipv6MultipleIPs.span
@@ -218,7 +218,7 @@ let benchmarks: @Sendable () -> Void = {
 
     Benchmark(
         "Try2_Multiple_IPs_PMU_1M",
-        configuration: .init(metrics: [.instructions, .cycles, .branchMissRate])
+        configuration: .init(metrics: [.instructions, .cycles])
     ) { benchmark in
         withUnsafeTemporaryAllocation(byteCount: 48, alignment: 16) { buffer in
             let ipv6MultipleIPs = ipv6MultipleIPs.span
@@ -287,7 +287,7 @@ let benchmarks: @Sendable () -> Void = {
 
     Benchmark(
         "Try3_Multiple_IPs_PMU_1M",
-        configuration: .init(metrics: [.instructions, .cycles, .branchMissRate])
+        configuration: .init(metrics: [.instructions, .cycles])
     ) { benchmark in
         withUnsafeTemporaryAllocation(byteCount: 48, alignment: 16) { buffer in
             let ipv6MultipleIPs = ipv6MultipleIPs.span
@@ -356,7 +356,7 @@ let benchmarks: @Sendable () -> Void = {
 
     Benchmark(
         "Try4_Multiple_IPs_PMU_1M",
-        configuration: .init(metrics: [.instructions, .cycles, .branchMissRate])
+        configuration: .init(metrics: [.instructions, .cycles])
     ) { benchmark in
         withUnsafeTemporaryAllocation(byteCount: 48, alignment: 16) { buffer in
             let ipv6MultipleIPs = ipv6MultipleIPs.span
@@ -425,7 +425,7 @@ let benchmarks: @Sendable () -> Void = {
 
     Benchmark(
         "Try5_Multiple_IPs_PMU_1M",
-        configuration: .init(metrics: [.instructions, .cycles, .branchMissRate])
+        configuration: .init(metrics: [.instructions, .cycles])
     ) { benchmark in
         withUnsafeTemporaryAllocation(byteCount: 48, alignment: 16) { buffer in
             let ipv6MultipleIPs = ipv6MultipleIPs.span
@@ -486,7 +486,7 @@ let benchmarks: @Sendable () -> Void = {
 
     Benchmark(
         "Try6_Multiple_IPs_PMU_1M",
-        configuration: .init(metrics: [.instructions, .cycles, .branchMissRate])
+        configuration: .init(metrics: [.instructions, .cycles])
     ) { benchmark in
         withUnsafeTemporaryAllocation(byteCount: 48, alignment: 16) { buffer in
             let ipv6MultipleIPs = ipv6MultipleIPs.span
@@ -551,7 +551,7 @@ let benchmarks: @Sendable () -> Void = {
 
     Benchmark(
         "Multiple_IPs_inet_ntop_PMU_1M",
-        configuration: .init(metrics: [.instructions, .cycles, .branchMissRate])
+        configuration: .init(metrics: [.instructions, .cycles])
     ) { benchmark in
         withUnsafeTemporaryAllocation(byteCount: 48, alignment: 16) { buffer in
             var addresses = ipv6MultipleIPsInetNtop
@@ -614,7 +614,7 @@ let benchmarks: @Sendable () -> Void = {
 
     Benchmark(
         "Multiple_IPs_llvm_libc_inet_ntop_PMU_1M",
-        configuration: .init(metrics: [.instructions, .cycles, .branchMissRate])
+        configuration: .init(metrics: [.instructions, .cycles])
     ) { benchmark in
         withUnsafeTemporaryAllocation(byteCount: 48, alignment: 16) { buffer in
             var addresses = ipv6MultipleIPsInetNtop
@@ -677,7 +677,7 @@ let benchmarks: @Sendable () -> Void = {
 
     Benchmark(
         "Multiple_IPs_frr_inet_ntop_PMU_1M",
-        configuration: .init(metrics: [.instructions, .cycles, .branchMissRate])
+        configuration: .init(metrics: [.instructions, .cycles])
     ) { benchmark in
         withUnsafeTemporaryAllocation(byteCount: 48, alignment: 16) { buffer in
             var addresses = ipv6MultipleIPsInetNtop
@@ -741,7 +741,7 @@ let benchmarks: @Sendable () -> Void = {
 
     Benchmark(
         "Multiple_IPs_ada_url_PMU_1M",
-        configuration: .init(metrics: [.instructions, .cycles, .branchMissRate])
+        configuration: .init(metrics: [.instructions, .cycles])
     ) { benchmark in
         withUnsafeTemporaryAllocation(byteCount: 48, alignment: 16) { buffer in
             let ipv6MultipleIPsAda = ipv6MultipleIPsAda.span
