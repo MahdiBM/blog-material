@@ -22,7 +22,7 @@ else:
 
 INFRA = Path(__file__).resolve().parent.parent
 PROJECT = "mahdibm-materials"
-SOURCE_URL = "https://github.com/MahdiBM/blog-material"
+SOURCE_URL = "https://github.com/MahdiBM/materials"
 BUILDER_VOLUME_GIB = 16
 ARCHITECTURES = {"x86_64": ("amd64", "uefi-preferred", "x86"), "arm64": ("arm64", "uefi", "arm")}
 SWIFT_ROLE_DEFAULTS = "ansible/roles/install_swift/defaults/main.yml"

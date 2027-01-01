@@ -3,7 +3,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "blog-material",
+    name: "materials",
     platforms: [.macOS(.v26)],
     dependencies: [
         .package(

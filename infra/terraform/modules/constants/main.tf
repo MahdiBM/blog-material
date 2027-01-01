@@ -22,7 +22,7 @@ locals {
     stack => merge({
       (local.project_tag_key)         = local.project
       ManagedBy                       = "terraform"
-      source                          = "https://github.com/MahdiBM/blog-material"
+      source                          = "https://github.com/MahdiBM/materials"
       (local.cost_allocation_tag_key) = cost_allocation_tag_value
     }, local.session_name_tags[stack])
   }

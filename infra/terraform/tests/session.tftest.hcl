@@ -111,7 +111,7 @@ run "spot" {
     condition = (
       output.session_name == terraform.workspace &&
       module.constants.tags.session.Project == "mahdibm-materials" &&
-      local.session_tags.source == "https://github.com/MahdiBM/blog-material" && output.source == local.session_tags.source &&
+      local.session_tags.source == "https://github.com/MahdiBM/materials" && output.source == local.session_tags.source &&
       module.constants.tags.session["mahdibm-materials-costs"] == "session" &&
       aws_scheduler_schedule.terminate.group_name == aws_scheduler_schedule.warning.group_name &&
       aws_scheduler_schedule.terminate.group_name == aws_cloudwatch_metric_alarm.schedule_errors.dimensions.ScheduleGroup

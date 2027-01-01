@@ -703,7 +703,7 @@ class ImageTests(unittest.TestCase):
         capture_tags = json.loads(probes[1][-2])
         entry = self.images.state()["pending"][X86]
         tags = aws_tags(self.images.capture_tags(entry))
-        tags.append({"Key": "source", "Value": "https://github.com/MahdiBM/blog-material"})
+        tags.append({"Key": "source", "Value": "https://github.com/MahdiBM/materials"})
         self.assertEqual(capture_tags, [{"ResourceType": kind, "Tags": tags} for kind in ("image", "snapshot")])
         self.assertNotIn("source", self.images.capture_tags(entry))
         self.assertEqual(probes[1][probes[1].index("--name") + 1], f"{ami.PROJECT}-ami-x86-{BUILD_ID}")

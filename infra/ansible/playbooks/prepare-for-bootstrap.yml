@@ -86,7 +86,7 @@
           vars:
             prepare_source_tag:
               Key: source
-              Value: https://github.com/MahdiBM/blog-material
+              Value: https://github.com/MahdiBM/materials
             prepare_topic_tags: "{{ bench_bootstrap_topic_tags + [bench_bootstrap_session_tag, prepare_source_tag] }}"
             prepare_create_topic: >-
               make aws ARGS='sns create-topic --name {{ bench_alerts_topic_name }} --tags

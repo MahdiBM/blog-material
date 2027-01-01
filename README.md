@@ -1,4 +1,4 @@
-# blog-material
+# materials
 
 Support material for https://blog.mahdibm.com.
 

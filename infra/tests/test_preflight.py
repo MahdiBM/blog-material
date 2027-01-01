@@ -1413,7 +1413,7 @@ esac
             "make aws ARGS='sns create-topic --name mahdibm-materials-alerts --tags "
             "Key=Project,Value=mahdibm-materials Key=ManagedBy,Value=terraform "
             "Key=mahdibm-materials-costs,Value=bootstrap Key=mahdibm-materials-session-costs,Value=bootstrap "
-            "Key=source,Value=https://github.com/MahdiBM/blog-material --region us-east-2'",
+            "Key=source,Value=https://github.com/MahdiBM/materials --region us-east-2'",
             output,
         )
         self.assertEqual(output.count("--desired-value 96 "), 2, output)
